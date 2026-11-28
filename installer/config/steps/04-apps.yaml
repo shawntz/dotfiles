@@ -27,6 +27,8 @@ items:
     app: balenaEtcher.app
   - cask: claude
     app: Claude.app
+  - cask: conductor
+    app: Conductor.app
   - cask: cursor
     app: Cursor.app
   - cask: daisydisk
