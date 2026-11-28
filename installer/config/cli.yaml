@@ -55,7 +55,23 @@ upgrade:                    # `shawn upgrade` runs these in order, in your termi
     run: grok update
     if: command -v grok >/dev/null
   - name: Agent skills
-    run: DISABLE_TELEMETRY=1 npx --yes skills@latest update -g -y
+    run: |
+      # Older WorkOS installs left an unquoted colon in this description.
+      node <<'JS' || exit $?
+      const fs = require('node:fs');
+      const path = require('node:path');
+      for (const agent of ['.claude', '.codex']) {
+        const file = path.join(process.env.HOME, agent, 'skills/workos-widgets/SKILL.md');
+        if (!fs.existsSync(file)) continue;
+        const original = fs.readFileSync(file, 'utf8');
+        const repaired = original.replace(
+          /^(---\r?\nname: workos-widgets\r?\n)description: (Use when [^\r\n]*: [^\r\n]*)(?=\r?\n---(?:\r?\n|$))/,
+          (_, frontmatter, description) => frontmatter + 'description: ' + JSON.stringify(description)
+        );
+        if (repaired !== original) fs.writeFileSync(file, repaired);
+      }
+      JS
+      DISABLE_TELEMETRY=1 npx --yes skills@latest update -g -y
     if: command -v npx >/dev/null && [ -f "$HOME/.agents/.skill-lock.json" ]
   - name: npm globals
     run: npm update -g
