@@ -134,6 +134,7 @@ struct GitHubAction: Action {
     // MARK: Check
 
     func check(_ context: ActionContext) async -> CheckResult {
+        if context.options.reauthenticateGitHub { return .needed("a new sign-in was requested") }
         guard let gh = GitHubCLI.locate(context.environment) else { return .needed("gh is not installed yet") }
         let account: GitHubAccount
         switch await gh.authState(host: host, context: context) {
@@ -201,7 +202,9 @@ struct GitHubAction: Action {
     /// Signs in (or adds missing scopes) and sets gh's git protocol for the host.
     private func ensureSignedIn(_ gh: GitHubCLI, context: ActionContext) async throws -> SignIn {
         var note: String?
-        let state = await gh.authState(host: host, context: context, useCache: false)
+        let state = context.options.reauthenticateGitHub
+            ? .signedOut
+            : await gh.authState(host: host, context: context, useCache: false)
         var account: GitHubAccount?
 
         switch state {

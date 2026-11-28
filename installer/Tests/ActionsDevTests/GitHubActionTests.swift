@@ -69,6 +69,19 @@ final class GitHubActionTests: XCTestCase {
         XCTAssertEqual(sandbox.attentions.compactMap { $0 }.last?.code, "ABCD-EF12")
     }
 
+    func testForcedSignInOpensDeviceFlowWithAWorkingLogin() async throws {
+        let (sandbox, action, item, plan) = try prepared()
+        _ = try await action.run(sandbox.context(item, plan))
+        sandbox.newRun()
+        sandbox.clearShimLog()
+
+        let context = sandbox.context(item, plan, reauthenticateGitHub: true)
+        assertEqual(await action.check(context), .needed("a new sign-in was requested"))
+        assertEqual(try await action.run(context), .done("signed in as shawntz"))
+        XCTAssertTrue(sandbox.calls("gh").contains { $0.starts(with: ["auth", "login"]) })
+        XCTAssertFalse(sandbox.calls("gh").contains { $0.first == "ssh-key" })
+    }
+
     func testAddsOnlyMissingScopesToAnExistingLogin() async throws {
         let (sandbox, action, item, plan) = try prepared()
         sandbox.ghSignedIn(scopes: "admin:public_key, gist, read:org, repo")
