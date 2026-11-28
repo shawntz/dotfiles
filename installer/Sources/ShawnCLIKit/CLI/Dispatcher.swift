@@ -9,7 +9,7 @@ import ShawnCore
 /// Mac is found on the very call that pulled it in.
 enum Dispatcher {
     /// Commands that never wait for the network.
-    static let neverSelfUpdate: Set<String> = ["statusline", "shell-init", "completions", "__askpass", "update"]
+    static let neverSelfUpdate: Set<String> = ["statusline", "shell-init", "completions", "__askpass", "update", "github"]
 
     static let globalOptions: [OptionSpec] = [
         OptionSpec("no-update", "Skip shawn's own update check and the tool update before claude/codex/grok (also right after a YAML command: shawn claude --no-update)"),

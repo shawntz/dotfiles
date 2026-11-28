@@ -60,6 +60,7 @@ enum Builtins {
         HelpCommand(),
         VersionCommand(),
         InstallCommand(),
+        GitHubCommand(),
         DoctorCommand(),
         DriftCommand(),
         AddCommand(),

@@ -238,10 +238,11 @@ final class DevSandbox {
         return (action, item, plan)
     }
 
-    func context(_ item: PlannedItem, _ plan: InstallPlan, dryRun: Bool = false) -> ActionContext {
+    func context(_ item: PlannedItem, _ plan: InstallPlan, dryRun: Bool = false, reauthenticateGitHub: Bool = false) -> ActionContext {
         let step = plan.steps.first { $0.items.contains { $0.id == item.id } }!.config
         let events = self.events
-        return ActionContext(config: plan.config, environment: environment, options: RunOptions(dryRun: dryRun), step: step, item: item.config,
+        return ActionContext(config: plan.config, environment: environment,
+                             options: RunOptions(dryRun: dryRun, reauthenticateGitHub: reauthenticateGitHub), step: step, item: item.config,
                              sudo: nil, interaction: NonInteractive(), shared: shared, emit: { events.add($0) })
     }
 

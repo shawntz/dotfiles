@@ -11,12 +11,16 @@ public struct RunOptions: Equatable, Sendable {
     /// Ask every question the enabled items need again, offering the saved answer as the default
     /// (`shawn install --ask`). A dry run never asks.
     public var askAgain: Bool
+    /// Start a new GitHub device sign-in even when a saved login works.
+    public var reauthenticateGitHub: Bool
 
-    public init(dryRun: Bool = false, assumeFresh: Bool = false, dryRunDelay: TimeInterval = 0, askAgain: Bool = false) {
+    public init(dryRun: Bool = false, assumeFresh: Bool = false, dryRunDelay: TimeInterval = 0, askAgain: Bool = false,
+                reauthenticateGitHub: Bool = false) {
         self.dryRun = dryRun
         self.assumeFresh = assumeFresh
         self.dryRunDelay = dryRunDelay
         self.askAgain = askAgain
+        self.reauthenticateGitHub = reauthenticateGitHub
     }
 }
 
