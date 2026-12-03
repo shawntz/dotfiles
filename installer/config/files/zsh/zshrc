@@ -130,7 +130,10 @@ alias ...='cd ../..'
 alias ....='cd ../../..'
 
 # Shell
-alias s='source ~/.zshrc'           # reload this file
+# A login shell reads ~/.zprofile, where PATH is built, only when it starts,
+# and this file leaves it alone in a login shell. So `s` reads both: a new
+# PATH entry then shows up without opening a new terminal.
+alias s='source ~/.zprofile; source ~/.zshrc'   # reload PATH and this file
 
 # Git
 alias g='git'
