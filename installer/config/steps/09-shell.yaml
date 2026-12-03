@@ -18,7 +18,7 @@ mascot: gunter
 
 items:
   # ── zsh ────────────────────────────────────────────────────────────────
-  - copy: zsh/zprofile          # PATH: Homebrew, ~/.local/bin, ~/.grok/bin
+  - copy: zsh/zprofile          # PATH: Homebrew, rustup, ~/.local/bin, ~/.grok/bin
     to: ~/.zprofile
   - copy: zsh/zshrc             # history, completion, prompt, aliases
     to: ~/.zshrc

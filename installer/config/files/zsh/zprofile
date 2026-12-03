@@ -24,6 +24,14 @@ for _brew in /opt/homebrew/bin/brew /usr/local/bin/brew; do
 done
 unset _brew
 
+# Rust: Homebrew's rustup is keg-only, so cargo, rustc and the rest of the
+# toolchain commands are in rustup's own bin and not in Homebrew's. It goes
+# ahead of Homebrew's bin so that a `rust` formula another package pulls in
+# can't shadow the toolchain rustup manages.
+if [[ -n "${HOMEBREW_PREFIX:-}" && -d "$HOMEBREW_PREFIX/opt/rustup/bin" ]]; then
+  path=("$HOMEBREW_PREFIX/opt/rustup/bin" $path)
+fi
+
 # Tools installed outside Homebrew: Claude Code, Herdr core, shawn and your own
 # scripts live in ~/.local/bin; the Grok CLI lives in ~/.grok/bin. Grok goes
 # first because the Cursor CLI also installs a command called `agent`.
