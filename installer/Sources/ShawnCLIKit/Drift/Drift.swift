@@ -22,7 +22,12 @@ struct InstalledPackages: Equatable, Sendable {
 }
 
 protocol Inventory: Sendable {
-    func installed() async -> InstalledPackages
+    /// What these managers have installed. The others are not asked, so they are not in `available`.
+    func installed(_ managers: Set<PackageRef.Manager>) async -> InstalledPackages
+}
+
+extension Inventory {
+    func installed() async -> InstalledPackages { await installed(Set(PackageRef.Manager.allCases)) }
 }
 
 /// Asks Homebrew, mas and npm (read-only).
@@ -30,7 +35,7 @@ struct BrewInventory: Inventory {
     let launcher: any ProcessLaunching
     let environment: SystemEnvironment
 
-    func installed() async -> InstalledPackages {
+    func installed(_ managers: Set<PackageRef.Manager>) async -> InstalledPackages {
         var result = InstalledPackages()
         let brewEnvironment = environment.processEnvironment(overrides: [
             "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_ANALYTICS": "1", "HOMEBREW_NO_ENV_HINTS": "1", "HOMEBREW_NO_COLOR": "1",
@@ -41,29 +46,29 @@ struct BrewInventory: Inventory {
                 let output = await launcher.capture(ProcessRequest(brew, arguments, environment: brewEnvironment, timeout: 60))
                 return output.succeeded ? output.lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } : nil
             }
-            if let leaves = await list(["leaves"]), let formulae = await list(["list", "--formula", "--full-name", "-1"]) {
+            if managers.contains(.formula), let leaves = await list(["leaves"]), let formulae = await list(["list", "--formula", "--full-name", "-1"]) {
                 result.formulaLeaves = leaves
                 result.formulae = formulae
                 result.available.insert(.formula)
             }
-            if let casks = await list(["list", "--cask", "--full-name", "-1"]) {
+            if managers.contains(.cask), let casks = await list(["list", "--cask", "--full-name", "-1"]) {
                 result.casks = casks
                 result.available.insert(.cask)
             }
-            if let taps = await list(["tap"]) {
+            if managers.contains(.tap), let taps = await list(["tap"]) {
                 // Homebrew's own taps come with Homebrew; nobody declares them.
                 result.taps = taps.filter { !$0.hasPrefix("homebrew/") }
                 result.available.insert(.tap)
             }
         }
-        if let mas = ToolLocator.find("mas", environment: environment) {
+        if managers.contains(.mas), let mas = ToolLocator.find("mas", environment: environment) {
             let output = await launcher.capture(ProcessRequest(mas, ["list"], environment: environment.processEnvironment(), timeout: 30))
             if output.succeeded {
                 result.appStore = Self.parseMASList(output.stdout)
                 result.available.insert(.mas)
             }
         }
-        if let npm = ToolLocator.find("npm", environment: environment) {
+        if managers.contains(.npm), let npm = ToolLocator.find("npm", environment: environment) {
             let output = await launcher.capture(ProcessRequest(npm, ["ls", "-g", "--depth=0", "--json"], environment: environment.processEnvironment(), timeout: 30))
             if let data = output.stdout.data(using: .utf8),
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

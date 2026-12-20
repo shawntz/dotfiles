@@ -46,6 +46,47 @@ final class ConfigEditorTests: XCTestCase {
         Array(text.components(separatedBy: "\n").dropFirst(line - 1).prefix(count))
     }
 
+    func testRemoveTakesTheItemWithItsOptionsAndComments() throws {
+        let text = """
+        items:   # all of them
+          # heading
+          - cask: a
+            # about a
+            app: A.app   # renamed
+
+          - cask: b
+
+          - cask: c
+            app: C.app
+            # about c
+        """
+        XCTAssertEqual(try ConfigEditor.remove(itemsAt: [3], from: text), text.replacingOccurrences(of: "  - cask: a\n    # about a\n    app: A.app   # renamed\n", with: ""))
+        XCTAssertEqual(try ConfigEditor.remove(itemsAt: [7], from: text), text.replacingOccurrences(of: "  - cask: b\n\n", with: ""), "one blank line, not two")
+        XCTAssertEqual(try ConfigEditor.remove(itemsAt: [9], from: text), text.replacingOccurrences(of: "\n\n  - cask: c\n    app: C.app\n    # about c", with: ""))
+        XCTAssertEqual(try ConfigEditor.remove(itemsAt: [3, 7, 9], from: text + "\n"), "items: []  # all of them\n  # heading\n")
+        XCTAssertThrowsError(try ConfigEditor.remove(itemsAt: [1], from: text)) { error in
+            XCTAssertEqual("\(error)", "could not find the item on line 1; remove it by hand")
+        }
+    }
+
+    /// Every item of every shipped step file that Homebrew installs can be removed, and only that item goes.
+    func testEveryShippedHomebrewItemCanBeRemoved() throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("config/steps")
+        var count = 0
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() where name.hasSuffix(".yaml") {
+            let text = try shipped(name)
+            let items = ConfigEditor.analyze(text.components(separatedBy: "\n")).items
+            for item in items where ["brew", "cask"].contains(item.kind) {
+                let edited = try ConfigEditor.remove(itemsAt: [item.start + 1], from: text)
+                let left = ConfigEditor.analyze(edited.components(separatedBy: "\n")).items
+                XCTAssertEqual(left.map { "\($0.kind) \($0.value)" }, items.filter { $0 != item }.map { "\($0.kind) \($0.value)" }, name)
+                count += 1
+            }
+        }
+        XCTAssertGreaterThan(count, 50)
+    }
+
     func testInsertsAfterTheLastItemOfTheSameKindKeepingEverythingElse() throws {
         let (text, result) = try insert("brew", "ripgrep", into: packages + "\n")
         XCTAssertEqual(result, .inserted(line: 14))

@@ -6,10 +6,10 @@ struct ConfigEditError: Error, Equatable, CustomStringConvertible {
     var description: String { message }
 }
 
-/// Adds one item to a step file by editing its text, never by re-emitting the YAML: comments, blank
-/// lines, quoting and indentation all stay exactly as the author left them.
+/// Adds one item to a step file, or removes some, by editing its text, never by re-emitting the YAML:
+/// comments, blank lines, quoting and indentation all stay exactly as the author left them.
 ///
-/// Where the new item goes (see `insertionPoint`): next to the items of the same kind that are switched
+/// Where a new item goes (see `insertionPoint`): next to the items of the same kind that are switched
 /// on (or off) the same way, in alphabetical order when that group already is, and never inside a
 /// trailing group of `optional: true` items unless the new item is optional too.
 enum ConfigEditor {
@@ -49,14 +49,19 @@ enum ConfigEditor {
         }
         let (newText, result) = try insert(kind: kind, value: value, options: options, into: text)
         guard case .inserted = result else { return result }
+        try write(newText, to: file)
+        return result
+    }
+
+    /// Replaces the file's text and keeps its permissions.
+    static func write(_ text: String, to file: URL) throws {
         let permissions = (try? FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue
         do {
-            try Data(newText.utf8).write(to: file, options: .atomic)
+            try Data(text.utf8).write(to: file, options: .atomic)
             if let permissions { try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: file.path) }
         } catch {
             throw ConfigEditError(message: "cannot write \(file.path): \(error.localizedDescription)")
         }
-        return result
     }
 
     static func insert(kind: String, value: String, options: [Option] = [], into text: String) throws -> (text: String, result: Result) {
@@ -97,6 +102,45 @@ enum ConfigEditor {
             throw ConfigEditError(message: "could not add '\(kind): \(value)' without breaking the file's YAML; add it by hand")
         }
         return (newText, .inserted(line: insertAt + 1))
+    }
+
+    /// The file's text without the items at `itemLines` (1-based lines, as an item's `SourceRef` gives them).
+    ///
+    /// An item goes with its options and the comments indented under it. A comment above it stays, because it
+    /// may be the heading of the whole group. When the last item goes, `items:` becomes `items: []`.
+    static func remove(itemsAt itemLines: Set<Int>, from text: String) throws -> String {
+        var lines = text.components(separatedBy: "\n")
+        let endsWithNewline = text.hasSuffix("\n")
+        if endsWithNewline { lines.removeLast() }
+        let layout = analyze(lines)
+        let removed = layout.items.indices.filter { index in
+            itemLines.contains { (layout.items[index].start...layout.items[index].end).contains($0 - 1) }
+        }
+
+        func isBlank(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespaces).isEmpty }
+        for index in removed.reversed() {
+            let start = layout.items[index].start
+            lines.removeSubrange(start...layout.items[index].end)
+            // An item that stood alone between two blank lines leaves one of them, not both.
+            if start > 0, isBlank(lines[start - 1]), start == lines.count || isBlank(lines[start]) { lines.remove(at: start - 1) }
+        }
+        if let itemsLine = layout.itemsLine, removed.count == layout.items.count {
+            let comment = lines[itemsLine].range(of: "#.*$", options: .regularExpression).map { "  " + lines[itemsLine][$0] } ?? ""
+            lines[itemsLine] = "items: []" + comment
+        }
+        let newText = lines.joined(separator: "\n") + (endsWithNewline ? "\n" : "")
+
+        // The result must be the same YAML with exactly those items gone.
+        let places = itemLines.sorted().map(String.init).joined(separator: ", ")
+        guard removed.count == itemLines.count, var expected = (try? YAML.parse(text))??.map, let items = expected["items"]?.list,
+              items.count == layout.items.count else {
+            throw ConfigEditError(message: "could not find the item on line \(places); remove it by hand")
+        }
+        expected["items"] = .list(items.indices.filter { !removed.contains($0) }.map { items[$0] })
+        guard (try? YAML.parse(newText))??.map == expected else {
+            throw ConfigEditError(message: "could not remove the item on line \(places) without breaking the file's YAML; remove it by hand")
+        }
+        return newText
     }
 
     /// 0-based line the new item is inserted at, or nil when the file has no items yet.

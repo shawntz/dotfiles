@@ -25,6 +25,23 @@ struct PullRequestFlow {
         await repo.stagedFiles().filter { file in !paths.contains { file == $0 || file.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") } }
     }
 
+    /// True when a commit of `paths` (relative to the repo) would hold only what `command` is about to change:
+    /// nothing else is staged, and the files have no changes of their own yet. Says what is in the way otherwise.
+    func isClear(for paths: [String], command: String, change: String) async -> Bool {
+        let unrelated = await unrelatedStagedFiles(allowed: paths)
+        if !unrelated.isEmpty {
+            context.fail("shawn \(command) --pr: the checkout has other staged changes (\(unrelated.joined(separator: ", "))); commit or unstage them first")
+            return false
+        }
+        for path in paths where await !repo.changedFiles(under: path).isEmpty {
+            let prefix = context.settings.configPath + "/"
+            let file = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+            context.fail("shawn \(command) --pr: \(file) already has uncommitted changes; commit or stash them first so the pull request holds only this \(change)")
+            return false
+        }
+        return true
+    }
+
     func open(_ plan: Plan) async -> Int32 {
         let style = context.style
         guard let original = await repo.currentBranch() else {
@@ -121,6 +138,30 @@ struct PullRequestFlow {
     }
 }
 
+/// The checkout that `shawn add` and `shawn remove` edit, and the config directory in it.
+struct ConfigCheckout {
+    let root: URL
+    /// Relative to `root`, e.g. `installer/config`.
+    let configPath: String
+    var configRoot: URL { root.appendingPathComponent(configPath) }
+
+    /// The checkout given with `--repo`, else the one in the settings file. When there is none, says so
+    /// and returns nil with the exit code.
+    static func locate(for command: String, parsed: ParsedArguments, context: CLIContext) -> (ConfigCheckout?, Int32) {
+        let root = parsed.value("repo").map { URL(fileURLWithPath: PathExpansion.expandTilde($0, home: context.environment.home)).standardizedFileURL } ?? context.checkout
+        guard let root, FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) else {
+            context.fail("shawn \(command): needs a checkout of the dotfiles (the installer clones one), or --repo PATH")
+            return (nil, ExitCode.usage)
+        }
+        let checkout = ConfigCheckout(root: root, configPath: context.settings.configPath)
+        guard ConfigLoader.isConfigDirectory(checkout.configRoot) else {
+            context.fail("shawn \(command): \(context.display(checkout.configRoot)) is not a config directory")
+            return (nil, ExitCode.failure)
+        }
+        return (checkout, ExitCode.ok)
+    }
+}
+
 struct AddCommand: BuiltinCommand {
     let name = "add"
     let section = BuiltinSection.config
@@ -147,17 +188,9 @@ struct AddCommand: BuiltinCommand {
         let style = context.style
         let dryRun = parsed.has("dry-run")
 
-        let checkout = parsed.value("repo").map { URL(fileURLWithPath: PathExpansion.expandTilde($0, home: context.environment.home)).standardizedFileURL } ?? context.checkout
-        guard let checkout, FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path) else {
-            context.fail("shawn add: needs a checkout of the dotfiles (the installer clones one), or --repo PATH")
-            return ExitCode.usage
-        }
-        let configPath = context.settings.configPath
-        let configRoot = checkout.appendingPathComponent(configPath)
-        guard ConfigLoader.isConfigDirectory(configRoot) else {
-            context.fail("shawn add: \(context.display(configRoot)) is not a config directory")
-            return ExitCode.failure
-        }
+        let (located, locateCode) = ConfigCheckout.locate(for: "add", parsed: parsed, context: context)
+        guard let checkout = located else { return locateCode }
+        let configRoot = checkout.configRoot
         let config = LightConfig.load(ConfigPlace(url: configRoot, source: .local(configRoot.path)))
         let (cli, _) = CLIConfig.load(from: config)
         let addable = cli.add.map(\.kind).filter { context.registry.descriptor(for: $0) != nil }
@@ -222,19 +255,10 @@ struct AddCommand: BuiltinCommand {
             return nil
         }()
 
-        let repo = GitRepo(root: checkout, git: context.git)
-        let relativeFile = configPath + "/" + target.file
-        let flow = PullRequestFlow(repo: repo, context: context)
+        let relativeFile = checkout.configPath + "/" + target.file
+        let flow = PullRequestFlow(repo: GitRepo(root: checkout.root, git: context.git), context: context)
         if parsed.has("pr") && existing == nil {
-            let unrelated = await flow.unrelatedStagedFiles(allowed: [relativeFile])
-            if !unrelated.isEmpty {
-                context.fail("shawn add --pr: the checkout has other staged changes (\(unrelated.joined(separator: ", "))); commit or unstage them first")
-                return ExitCode.failure
-            }
-            if await !repo.changedFiles(under: relativeFile).isEmpty {
-                context.fail("shawn add --pr: \(target.file) already has uncommitted changes; commit or stash them first so the pull request holds only this addition")
-                return ExitCode.failure
-            }
+            guard await flow.isClear(for: [relativeFile], command: "add", change: "addition") else { return ExitCode.failure }
         }
 
         if !parsed.has("no-install") {

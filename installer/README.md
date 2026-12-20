@@ -229,6 +229,19 @@ shawn add webapp Linear --url https://linear.app --pr
 shawn add cask figma --no-install      # only write the YAML line
 ```
 
+`shawn remove` is the way back for what Homebrew installs, the kinds `brew` and `cask`. It runs `brew uninstall`, then deletes the item from whichever step file declares it, with its options and the comments indented under it. A comment above the item stays, because it may be the heading of the whole group. `--pr`, `--dry-run` and `--repo PATH` work as they do for `shawn add`.
+
+```sh
+shawn remove cask figma --pr
+shawn remove brew ripgrep
+shawn remove cask figma --no-uninstall  # only remove the YAML line
+```
+
+- If `brew uninstall` fails, for example because another formula needs this one, the config stays as it is.
+- If Homebrew did not install the app, `shawn` removes only the line and leaves the app on the Mac.
+- Merging the pull request does not uninstall anything on your other Macs. Run the same `shawn remove` there.
+- Homebrew leaves the app's settings behind. To delete those too, run `brew uninstall --zap --cask figma` first, then `shawn remove cask figma` for the line.
+
 For anything you edited by hand, `shawn pr -m "Add weather command"` opens a pull request with everything uncommitted under `installer/config`.
 
 `shawn drift` lists what Homebrew, the App Store and npm have on this Mac that the config does not declare, with the YAML to add, and what the config declares that this Mac lacks. It lists apart the apps that are in place but did not come from Homebrew, because `brew upgrade` does not update them. `shawn drift --write` adds the missing lines to the step files that `add:` names.
@@ -439,6 +452,7 @@ The installer puts `shawn` in `~/.local/bin`. Run `shawn` on its own for the ful
 | `shawn doctor` | Checks this Mac against the config without changing anything. It checks every enabled item, plus Homebrew, git identity, GitHub sign-in, an SSH key and `~/.local/bin` on `PATH`. It lists the items it cannot check (`open:`, a `manual:` without `check:`, a `script:` with neither `check:` nor `creates:`) apart under "Can't be checked" and never counts them as missing. An item that waits for an answer this Mac has not saved goes there too, with the question. Doctor never asks. Exits 1 if anything is missing. |
 | `shawn drift [--write] [--repo PATH]` | What Homebrew, the App Store and npm have on this Mac that the config does not list, with the YAML to add, and the other way around. `--write` adds the missing lines to the step files in the checkout. |
 | `shawn add <kind> <name> [--option value …] [--no-install] [--pr] [--dry-run] [--repo PATH]` | Installs it and adds its YAML line. `--pr` opens a pull request. |
+| `shawn remove <kind> <name> [--no-uninstall] [--pr] [--dry-run] [--repo PATH]` | Uninstalls a Homebrew formula (`brew`) or app (`cask`) and removes its YAML line. `--no-uninstall` removes only the line. `--pr` opens a pull request. |
 | `shawn pr [-m message] [--repo PATH]` | Opens a pull request for your uncommitted config changes. |
 | `shawn github auth [--force] [--dry-run]` | Runs the local config’s enabled GitHub setup items to sign in and register SSH authentication and signing keys. Use `--force` for a new browser sign-in. If you still need to create the local key or configure commit signing, run `shawn install --only git --no-remote` first. |
 | `shawn update [--check] [--rebuild]` | Runs the update check [described below](#how-shawn-updates-itself) now, explaining each step, whatever `self_update.mode` says. `--check` only reports, takes no lock, writes nothing and fetches no commits. Without a checkout it reads the newest release's `shawn-cli.json`, a few hundred bytes, to learn which macOS that release needs. With one, it can tell that your local commits and the remote's new commits have diverged only once an earlier run has fetched those new commits. `--rebuild` rebuilds `shawn` from the checkout even when the record says it is current. Exits 0 when everything is current afterward, or with `--check` when the update could go ahead. Exits 69 when GitHub cannot be reached, and 1 otherwise. |
