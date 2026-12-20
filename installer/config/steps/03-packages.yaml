@@ -93,6 +93,7 @@ items:
   # ── Build tools and libraries ──────────────────────────────────────────
   - brew: cmake
   - brew: htop
+  - brew: mlx
   - brew: opencode
   - brew: pkgconf
   - brew: wimlib

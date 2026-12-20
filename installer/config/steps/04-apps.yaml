@@ -55,6 +55,10 @@ items:
     note: xAI's Grok Bot app; the Grok CLI is in the AI step
   - cask: linear
     app: Linear.app
+  - cask: lm-studio
+    app: LM Studio.app
+  - cask: lm-studio-bionic
+    app: Bionic.app
   - cask: macs-fan-control
     app: Macs Fan Control.app
     note: needs a privileged helper to control the fans
