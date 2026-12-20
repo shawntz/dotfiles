@@ -68,6 +68,7 @@ items:
   - cask: ollama-app
     app: Ollama.app
   - cask: rex-app
+    app: Rex.app
   - cask: screen-studio
     app: Screen Studio.app
     note: paid; needs your license
