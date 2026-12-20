@@ -41,7 +41,6 @@ items:
   # ── Shell and editor ───────────────────────────────────────────────────
   - brew: eza
   - brew: fzf
-  - brew: herdr            # Herdr's terminal UI; the Herdr app is in 11-terminal
   - brew: neovim
   - brew: starship
   - brew: thefuck
