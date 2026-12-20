@@ -92,6 +92,10 @@ items:
     app: Wispr Flow.app
   - cask: zoom
     app: zoom.us.app
+  - cask: exo
+    app: EXO.app
+    optional: true
+    note: runs one model on several Macs; on first launch it offers a network service that needs the administrator password
 
   # ── Mac App Store ──────────────────────────────────────────────────────
   - mas: 937984704

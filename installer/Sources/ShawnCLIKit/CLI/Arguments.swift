@@ -8,11 +8,14 @@ struct OptionSpec: Sendable, Equatable {
     /// Name shown for the option's value (`DIR`), nil for a flag.
     let value: String?
     let help: String
+    /// The values it takes, when there are only a few (completions offer them).
+    let choices: [String]
 
-    init(_ name: String, short: Character? = nil, value: String? = nil, _ help: String) {
+    init(_ name: String, short: Character? = nil, value: String? = nil, choices: [String] = [], _ help: String) {
         self.name = name
         self.short = short
         self.value = value
+        self.choices = choices
         self.help = help
     }
 

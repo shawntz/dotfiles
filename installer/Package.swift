@@ -7,6 +7,7 @@ import PackageDescription
 //   Actions*         the item kinds the YAML config can use (brew, cask, copy, dock, webapp, ...)
 //   ShawnFun         quotes, pixel sprites and the ASCII header
 //   ShawnSync        finding the config (bundle, checkout, GitHub) and keeping it current
+//   ShawnLLM         local models: the registry, what is downloaded, what fits this Mac, the Hugging Face list
 //   ShawnKit         umbrella: every action kind registered in one place
 //   ShawnUI          the SwiftUI installer
 //   ShawnCLIKit      the `shawn` command line tool
@@ -38,8 +39,9 @@ let package = Package(
             dependencies: ["ShawnCore", "ActionsPackages", "ActionsFiles", "ActionsDev", "ActionsWebApp", "ShawnFun", "ShawnSync"],
             swiftSettings: swift5
         ),
-        .target(name: "ShawnUI", dependencies: ["ShawnCore", "ShawnFun", "ShawnSync"], swiftSettings: swift5),
-        .target(name: "ShawnCLIKit", dependencies: ["ShawnCore", "ShawnFun", "ShawnSync"], swiftSettings: swift5),
+        .target(name: "ShawnLLM", dependencies: ["ShawnCore", "ShawnSync"], swiftSettings: swift5),
+        .target(name: "ShawnUI", dependencies: ["ShawnCore", "ShawnFun", "ShawnLLM", "ShawnSync"], swiftSettings: swift5),
+        .target(name: "ShawnCLIKit", dependencies: ["ShawnCore", "ShawnFun", "ShawnLLM", "ShawnSync"], swiftSettings: swift5),
         .executableTarget(name: "ShawnsDotfiles", dependencies: ["ShawnKit", "ShawnUI"], swiftSettings: swift5),
         .executableTarget(name: "shawn", dependencies: ["ShawnKit", "ShawnCLIKit"], swiftSettings: swift5),
         .executableTarget(name: "WebAppShell", swiftSettings: swift5),
@@ -51,6 +53,7 @@ let package = Package(
         .testTarget(name: "ActionsWebAppTests", dependencies: ["ActionsWebApp"], swiftSettings: swift5),
         .testTarget(name: "ShawnFunTests", dependencies: ["ShawnFun"], swiftSettings: swift5),
         .testTarget(name: "ShawnSyncTests", dependencies: ["ShawnSync"], swiftSettings: swift5),
+        .testTarget(name: "ShawnLLMTests", dependencies: ["ShawnLLM"], swiftSettings: swift5),
         .testTarget(name: "ShawnKitTests", dependencies: ["ShawnKit"], swiftSettings: swift5),
         .testTarget(name: "ShawnUITests", dependencies: ["ShawnUI"], swiftSettings: swift5),
         .testTarget(name: "ShawnCLIKitTests", dependencies: ["ShawnCLIKit"], swiftSettings: swift5),

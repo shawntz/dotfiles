@@ -5,6 +5,8 @@ public enum SnapshotState: String, CaseIterable, Sendable {
     case loading
     case welcome
     case customize
+    /// The Local models screen with two models checked.
+    case models
     case running
     /// The sheet for a question from `ask:` on its first try, with an offered answer.
     case ask

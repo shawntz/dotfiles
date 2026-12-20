@@ -1,0 +1,36 @@
+# Local models for `shawn llm`. An entry here downloads nothing: 'shawn llm pull <alias>' does, and so does checking a
+# model in the installer app's Local models screen.
+#
+# Each entry:
+#   hf          the Hugging Face repository (mlx_lm.server and exo load this)
+#   lmstudio    the model's key in LM Studio, as 'lms ls' prints it
+#   backend     mlx, lmstudio or exo: what 'shawn llm serve' uses when you do not say
+#   context     tokens of context to ask for; serve lowers it to the model's own maximum, and to what fits in memory
+#   max_output  the longest reply, in tokens
+#   tags        free text, except that cluster-only marks a model too large for one Mac
+#   notes       free text, shown by 'shawn llm list'
+#
+# Per-Mac changes and models picked in the app go in ~/.config/shawn/llm.yaml, which has the same layout.
+# installer/README.md#local-models explains the rest.
+
+# Sized for a Mac Studio.
+defaults:
+  context: 131072
+  max_output: 16384
+
+models:
+  gemma-e4b:
+    backend: lmstudio
+    lmstudio: google/gemma-4-e4b
+    hf: lmstudio-community/gemma-4-E4B-it-MLX-4bit
+    tags: [small]
+  deepseek-qwen-4b:
+    hf: mlx-community/DeepSeek-V4-Pro-Qwen3.5-4B-4bit
+    tags: [small]
+  muse-30b:
+    hf: mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit
+  kimi-k2.5:
+    backend: exo
+    hf: mlx-community/Kimi-K2.5
+    tags: [cluster-only]
+    notes: 658 GB of weights

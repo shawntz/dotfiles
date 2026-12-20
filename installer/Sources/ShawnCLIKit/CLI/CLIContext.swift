@@ -1,6 +1,7 @@
 import Foundation
 import ShawnCore
 import ShawnFun
+import ShawnLLM
 import ShawnSync
 
 /// Flags that apply to every command.
@@ -28,6 +29,10 @@ struct CLIServices: Sendable {
     var releases: (any ReleaseSource)?
     var remoteConfig: (any RemoteConfigRefreshing)?
     var statusGit: (any StatusGitProbing)?
+    var processes: (any ProcessInspecting)?
+    var localHTTP: any LocalHTTP = SystemLocalHTTP()
+    var modelCatalog: (any ModelCatalog)?
+    var machine: @Sendable () -> MachineProfile = { MachineProfile.current() }
     /// How the install runner talks to the person (password, questions). nil → the terminal.
     var interaction: (@Sendable (TerminalInteraction.Options) -> any UserInteraction)?
 
@@ -224,6 +229,14 @@ final class CLIContext: @unchecked Sendable {
 
     var statusGit: any StatusGitProbing {
         services.statusGit ?? SystemStatusGit(environment: environment)
+    }
+
+    var processes: any ProcessInspecting {
+        services.processes ?? SystemProcesses(launcher: services.launcher)
+    }
+
+    var modelCatalog: any ModelCatalog {
+        services.modelCatalog ?? HuggingFaceCatalog(environment: environment)
     }
 
     func interaction(_ options: TerminalInteraction.Options) -> any UserInteraction {

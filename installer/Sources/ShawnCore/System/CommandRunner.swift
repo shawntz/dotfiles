@@ -28,6 +28,8 @@ public struct Command: Sendable {
     public var timeout: TimeInterval?
     /// Called for every output line (ANSI-stripped), e.g. to pick out a device code.
     public var onLine: (@Sendable (String, OutputStreamKind) -> Void)?
+    /// Changes a line (ANSI-stripped) before it is logged; nil leaves it out. The flag is true for a progress frame.
+    public var rewrite: (@Sendable (String, Bool) -> String?)?
 
     public init(_ executable: String, _ arguments: [String] = []) {
         self.executable = executable
@@ -113,6 +115,12 @@ public struct Command: Sendable {
     public func watching(_ onLine: @escaping @Sendable (String, OutputStreamKind) -> Void) -> Command {
         var copy = self
         copy.onLine = onLine
+        return copy
+    }
+
+    public func rewriting(_ rewrite: @escaping @Sendable (String, Bool) -> String?) -> Command {
+        var copy = self
+        copy.rewrite = rewrite
         return copy
     }
 
@@ -277,11 +285,12 @@ public final class CommandRunner: @unchecked Sendable {
         let sink = self.sink
         let quiet = command.quiet
         let onLine = command.onLine
+        let rewrite = command.rewrite
         let deliver: @Sendable (LineBuffer.Line, OutputStreamKind) -> Void = { line, kind in
             let text = ANSI.strip(line.text)
             if line.isProgress && text.trimmingCharacters(in: .whitespaces).isEmpty { return }
-            if !quiet {
-                sink(LogLine(text, style: kind == .stdout ? .stdout : .stderr, itemID: itemID, isProgress: line.isProgress))
+            if !quiet, let shown = rewrite.map({ $0(text, line.isProgress) }) ?? text {
+                sink(LogLine(shown, style: kind == .stdout ? .stdout : .stderr, itemID: itemID, isProgress: line.isProgress))
             }
             if !line.isProgress { onLine?(text, kind) }
         }

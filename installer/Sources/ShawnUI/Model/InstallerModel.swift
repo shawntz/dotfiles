@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import ShawnCore
 import ShawnFun
+import ShawnLLM
 import ShawnSync
 
 /// Everything the installer window shows, and the only thing that changes it.
@@ -16,6 +17,8 @@ final class InstallerModel {
         case configError
         case welcome
         case customize
+        /// The Local models screen: models from Hugging Face to download at the end of the run.
+        case models
         case running
         case finished
     }
@@ -74,6 +77,12 @@ final class InstallerModel {
     @ObservationIgnored private var hasAskedAgain = false
     @ObservationIgnored private var itemsByID: [String: PlannedItem] = [:]
     @ObservationIgnored private var stepIDByItemID: [String: String] = [:]
+    /// Where the Local models screen finds models. Without one the screen is not offered.
+    @ObservationIgnored var modelCatalog: (any ModelCatalog)?
+    @ObservationIgnored var machine = MachineProfile(chip: "", memoryBytes: 0, gpuLimitBytes: 0)
+    @ObservationIgnored private var modelRegistry: ModelRegistry?
+    @ObservationIgnored private var modelSupport: MLXSupport?
+    @ObservationIgnored private var hasAskedForModelSupport = false
 
     // MARK: Config
 
@@ -91,6 +100,12 @@ final class InstallerModel {
 
     private(set) var selection = Selection()
     var dryRun: Bool
+    private(set) var modelList = ModelList.notLoaded
+    /// The search field of the Local models screen.
+    var modelQuery = ""
+    @ObservationIgnored private var listedQuery: String?
+    /// In the order they were checked, which is the order they download in.
+    private(set) var pickedModels: [HubModel] = []
 
     // MARK: Run state
 
@@ -195,6 +210,13 @@ final class InstallerModel {
         itemsByID = Dictionary(plan.allItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         stepIDByItemID = Dictionary(plan.steps.flatMap { step in step.items.map { ($0.id, step.id) } }, uniquingKeysWith: { first, _ in first })
         selection = Selection.defaults(for: plan)
+        // A config without the model registry has no Local models screen.
+        let registryFile = plan.config.root.appendingPathComponent(ModelRegistry.fileName)
+        modelRegistry = FileManager.default.fileExists(atPath: registryFile.path)
+            ? ModelRegistry.load(configRoot: plan.config.root, environment: environment) : nil
+        pickedModels = []
+        modelList = .notLoaded
+        listedQuery = nil
         setPhase(.welcome)
         if settings.autoStart { start() }
     }
@@ -220,7 +242,7 @@ final class InstallerModel {
 
     var canStart: Bool {
         guard plan != nil, runTask == nil, enabledItemCount > 0 else { return false }
-        return phase == .welcome || phase == .customize || phase == .finished
+        return phase == .welcome || phase == .customize || phase == .models || phase == .finished
     }
 
     var currentStep: PlannedStep? { currentStepID.flatMap { plan?.step($0) } }
@@ -343,7 +365,7 @@ final class InstallerModel {
 
     // MARK: - Selection
 
-    var isSelectionEditable: Bool { phase == .welcome || phase == .customize || phase == .finished }
+    var isSelectionEditable: Bool { phase == .welcome || phase == .customize || phase == .models || phase == .finished }
 
     func isEnabled(_ step: PlannedStep) -> Bool { selection.isEnabled(step: step) }
 
@@ -373,6 +395,66 @@ final class InstallerModel {
         guard phase == .customize else { return }
         setPhase(.welcome)
     }
+
+    // MARK: - Local models
+
+    var offersModels: Bool { modelCatalog != nil && modelRegistry != nil }
+
+    func showModels() {
+        guard phase == .welcome, offersModels else { return }
+        setPhase(.models)
+    }
+
+    func closeModels() {
+        guard phase == .models else { return }
+        setPhase(.welcome)
+    }
+
+    /// Asks the catalog for models whose name has `query` in it. The screen calls this as the search changes.
+    func searchModels(_ query: String) async {
+        guard let catalog = modelCatalog else { return }
+        // Coming back to the screen shows the same list again without asking a second time.
+        if case .loaded = modelList, listedQuery == query { return }
+        modelList = .loading
+        if !hasAskedForModelSupport {
+            hasAskedForModelSupport = true
+            modelSupport = await catalog.supportedModels()
+        }
+        do {
+            let found = try await catalog.models(matching: query)
+            // A newer search has started; its answer is the one to show.
+            guard !Task.isCancelled else { return }
+            showModels(found, support: modelSupport)
+            listedQuery = query
+        } catch {
+            guard !Task.isCancelled else { return }
+            modelList = .failed("\(error)")
+        }
+    }
+
+    /// Fills the list from `found` (snapshots and tests call it directly).
+    func showModels(_ found: [HubModel], support: MLXSupport?) {
+        guard let registry = modelRegistry else { return }
+        let choices = ModelChoices.choices(from: found, support: support, machine: machine, cache: HubCache(environment: environment), registry: registry)
+        modelList = .loaded(choices.shown, hidden: choices.hidden)
+    }
+
+    func isPicked(_ model: HubModel) -> Bool { pickedModels.contains { $0.id == model.id } }
+
+    /// Checks or unchecks a model. The plan's last step follows: one download per checked model, none when nothing is.
+    func setPicked(_ model: HubModel, _ picked: Bool) {
+        guard isSelectionEditable, let registry = modelRegistry, let plan, picked != isPicked(model) else { return }
+        if picked { pickedModels.append(model) } else { pickedModels.removeAll { $0.id == model.id } }
+        // Item IDs count from the top of the step, so choices made for the old list do not belong to the new one.
+        selection.itemOverrides = selection.itemOverrides.filter { stepIDByItemID[$0.key] != ModelChoices.stepID }
+        let updated = plan.ending(with: ModelChoices.step(for: pickedModels, registry: registry))
+        self.plan = updated
+        itemsByID = Dictionary(updated.allItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        stepIDByItemID = Dictionary(updated.steps.flatMap { step in step.items.map { ($0.id, step.id) } }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// What the checked models download, as far as Hugging Face says.
+    var pickedModelBytes: Int64 { pickedModels.compactMap(\.sizeBytes).reduce(0, +) }
 
     // MARK: - Running
 
@@ -685,7 +767,7 @@ final class InstallerModel {
             return .launch
         case .configError:
             return .failure
-        case .welcome, .customize:
+        case .welcome, .customize, .models:
             if dryRun { return .dryRun }
             return quipsInPhase == 0 ? .launch : .idle
         case .running:

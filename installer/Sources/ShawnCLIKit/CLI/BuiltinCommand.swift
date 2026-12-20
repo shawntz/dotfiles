@@ -13,6 +13,9 @@ protocol BuiltinCommand: Sendable {
     var options: [OptionSpec] { get }
     /// Fixed first arguments (`config path|show|…`), for help and completions.
     var subcommands: [(name: String, summary: String)] { get }
+    /// Commands behind the first argument that have options of their own (`llm serve`), for completions. Each one's
+    /// `name` is the whole phrase.
+    var nested: [any BuiltinCommand] { get }
     /// Left out of the help list (still runnable and completable).
     var hidden: Bool { get }
     func run(_ arguments: [String], context: CLIContext) async -> Int32
@@ -24,6 +27,7 @@ extension BuiltinCommand {
     var details: String? { nil }
     var options: [OptionSpec] { [] }
     var subcommands: [(name: String, summary: String)] { [] }
+    var nested: [any BuiltinCommand] { [] }
     var hidden: Bool { false }
 
     /// Parses arguments, printing usage for `-h` and a short error for mistakes.
@@ -48,11 +52,12 @@ extension BuiltinCommand {
 enum BuiltinSection {
     static let setup = "Set up this Mac"
     static let config = "Config & sync"
+    static let models = "Local models"
     static let projects = "Projects"
     static let fun = "Fun"
     static let shell = "Shell"
 
-    static let order = [setup, config, projects, fun, shell]
+    static let order = [setup, config, models, projects, fun, shell]
 }
 
 enum Builtins {
@@ -69,6 +74,7 @@ enum Builtins {
         UpdateCommand(),
         UpgradeCommand(),
         ConfigCommand(),
+        LLMCommand(),
         StatusLineCommand(),
         LSPCommand(),
         QuoteCommand(),

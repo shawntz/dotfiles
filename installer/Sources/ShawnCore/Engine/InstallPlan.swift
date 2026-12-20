@@ -36,6 +36,11 @@ public struct PlannedStep: Sendable, Identifiable {
     public let config: StepConfig
     public let items: [PlannedItem]
 
+    public init(config: StepConfig, items: [PlannedItem]) {
+        self.config = config
+        self.items = items
+    }
+
     public var id: String { config.id }
 }
 
@@ -56,6 +61,19 @@ public struct InstallPlan: Sendable {
 
     public func item(_ id: String) -> PlannedItem? {
         allItems.first { $0.id == id }
+    }
+
+    /// The plan with `step` at its end, in place of an earlier step of the same ID. A step without items only takes
+    /// the earlier one out.
+    public func ending(with step: PlannedStep) -> InstallPlan {
+        var config = config
+        config.steps.removeAll { $0.id == step.id }
+        var steps = steps.filter { $0.id != step.id }
+        if !step.items.isEmpty {
+            config.steps.append(step.config)
+            steps.append(step)
+        }
+        return InstallPlan(config: config, steps: steps, issues: issues)
     }
 
     /// The config's questions that `item` needs, in the order the config asks them.

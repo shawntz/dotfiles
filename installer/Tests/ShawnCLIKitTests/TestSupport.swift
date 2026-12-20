@@ -294,6 +294,17 @@ final class FakeLauncher: ProcessLaunching, @unchecked Sendable {
         events.add("interactive: " + ([program] + request.arguments).joined(separator: " "))
         return lock.withLock { interactiveStatuses[program] ?? interactiveStatus }
     }
+
+    /// What `start` returns; `onStart` runs first (a fake server comes up there).
+    var startResult: Result<Int32, LaunchFailure> = .success(4242)
+    var onStart: (@Sendable (ProcessRequest, URL) -> Void)?
+
+    func start(_ request: ProcessRequest, log: URL) -> Result<Int32, LaunchFailure> {
+        lock.withLock { requests.append(request) }
+        events.add("start: " + request.displayString)
+        onStart?(request, log)
+        return startResult
+    }
 }
 
 final class FakeReplacer: ProcessReplacing, @unchecked Sendable {

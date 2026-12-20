@@ -1,4 +1,4 @@
-# AI tools: Claude Code, Codex, ChatGPT and the Grok CLI.
+# AI tools: Claude Code, Codex, ChatGPT, the Grok CLI and Pi.
 #
 # Claude Code and Grok use their vendors' own installers, which keep them
 # updated. Each installer script has `creates:`, so it runs only when the tool
@@ -16,7 +16,7 @@
 
 id: ai
 title: AI Tools
-subtitle: Claude Code, Codex, ChatGPT and Grok
+subtitle: Claude Code, Codex, ChatGPT, Grok and Pi
 mascot: bmo
 
 items:
@@ -42,6 +42,13 @@ items:
       mkdir -p "$HOME/.local/bin"
       curl -fsSL https://x.ai/cli/install.sh |
         SHELL=/bin/sh PATH="$HOME/.local/bin:{{brew_prefix}}/bin:/usr/bin:/bin:/usr/sbin:/sbin" bash
+
+  # ── Local models ───────────────────────────────────────────────────────
+  # Pi is a coding agent that works with any provider, local models
+  # included. OpenCode, mlx-lm and LM Studio are in the packages and apps
+  # steps, and `shawn llm` serves the models. Quoted: YAML reserves a
+  # leading @.
+  - npm: "@earendil-works/pi-coding-agent"
 
   # ── Sign in (only you can do these) ────────────────────────────────────
   - manual: Sign in to Claude Code

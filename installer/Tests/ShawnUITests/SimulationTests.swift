@@ -1,5 +1,6 @@
 import Foundation
 import ShawnCore
+import ShawnLLM
 import ShawnFun
 import ShawnSync
 import XCTest
@@ -288,6 +289,10 @@ final class SimulationTests: XCTestCase {
             switch state {
             case .loading: XCTAssertEqual(model.phase, .loading)
             case .welcome: XCTAssertEqual(model.phase, .welcome)
+            case .models:
+                XCTAssertEqual(model.phase, .models)
+                XCTAssertEqual(model.pickedModels.count, 2)
+                XCTAssertEqual(model.steps.last?.id, ModelChoices.stepID)
             case .customize:
                 XCTAssertEqual(model.phase, .customize)
                 XCTAssertFalse(model.steps.flatMap(\.items).contains { !$0.enabledByDefault && model.isEnabled($0) },

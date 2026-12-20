@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ShawnCore
 import ShawnFun
+import ShawnLLM
 import ShawnSync
 import SwiftUI
 
@@ -101,6 +102,8 @@ enum SnapshotCommand {
                                    resolveOptions: ConfigResolveOptions(explicitPath: root, allowRemote: false),
                                    settings: InstallerModel.Settings(options: options, mode: mode, isSimulation: true),
                                    dryRun: options.startsInDryRun)
+        model.modelCatalog = SimulationCatalog()
+        model.machine = SimulationCatalog.machine
         if configureNow {
             model.configure(resolved, fun: fun.fun, funIssues: fun.issues, extraNotes: [simulationNote])
         }
@@ -116,6 +119,9 @@ enum SnapshotCommand {
         settings.mode = .snapshot
         let model = InstallerModel(registry: registry, environment: environment, resolveOptions: resolveOptions,
                                    settings: settings, dryRun: options.startsInDryRun)
+        // A snapshot never asks Hugging Face, and it shows the Mac the installer is for, not the one it runs on.
+        model.modelCatalog = SimulationCatalog()
+        model.machine = SimulationCatalog.machine
         guard options.snapshotState != .loading else { return model }
         do {
             let resolved = try ConfigResolver.resolveLocal(options: resolveOptions, registry: registry, environment: environment)

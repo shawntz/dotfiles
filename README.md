@@ -87,7 +87,7 @@ An item starts with its kind and the thing it acts on. These lines come from oth
 - manual: Log out and back in   # a line on the checklist at the end
 ```
 
-This config has 176 items in 17 steps. The CUSTOMIZE… screen has a checkbox for each step and item, and they all start checked. The manual lists all [29 item kinds](installer/README.md#item-kinds).
+This config has 184 items in 17 steps. The CUSTOMIZE… screen has a checkbox for each step and item. They all start checked except exo, which only clusters of Macs need. The manual lists all [29 item kinds](installer/README.md#item-kinds).
 
 ## Make it yours
 
@@ -108,7 +108,7 @@ Some names live in the Swift code and stay mine after a fork: the `shawn` comman
 
 ## The `shawn` command
 
-The installer puts `shawn` in `~/.local/bin`. `shawn` has 36 commands, and [`cli.yaml`](installer/config/cli.yaml) defines 14 of them. Adding one takes a few lines of YAML and no rebuild. This one is a made-up example:
+The installer puts `shawn` in `~/.local/bin`. `shawn` has 37 commands, and [`cli.yaml`](installer/config/cli.yaml) defines 14 of them. Adding one takes a few lines of YAML and no rebuild. This one is a made-up example:
 
 ```yaml
 commands:
@@ -129,6 +129,23 @@ That installs Figma, adds its line to `steps/04-apps.yaml`, commits it on a bran
 `shawn remove cask figma --pr` does the reverse. It uninstalls Figma with Homebrew and opens a pull request that deletes the line.
 
 `shawn help` lists every command. The [manual](installer/README.md) covers every built-in command and flag, how `shawn` updates itself, and how to build, sign and release the app.
+
+## Local models
+
+`shawn llm` downloads open models, serves them on this Mac and says which ones fit in its memory. The models are listed in [`llm/models.yaml`](installer/config/llm/models.yaml), and nothing is downloaded until you ask. On a new Mac, once the installer has finished:
+
+```sh
+shawn llm setup                    # checks the Mac, then asks before installing mlx-lm, LM Studio, OpenCode or Pi
+shawn llm list                     # each model's size, whether it is downloaded, and whether it fits
+shawn llm pull deepseek-qwen-4b    # 3 GB from Hugging Face
+shawn llm serve deepseek-qwen-4b   # starts mlx_lm.server on port 8080 and waits for a reply
+shawn llm status                   # what is running, on which port, with how much memory
+shawn llm stop
+```
+
+`serve` gives a model the context length from the registry, 131,072 tokens by default, and lowers it when the model was made for less or the memory cannot hold it. It refuses to load a model that another backend already has in memory, because two copies take twice the memory.
+
+The installer app can download models too. Its LOCAL MODELS… screen lists what Hugging Face's mlx-community has, with each model's size and whether it fits this Mac. None is checked to begin with, and the checked ones download at the end of the run. `shawn llm pull mlx-community/<name>` downloads one that is not in the registry. A model added either way goes in `~/.config/shawn/llm.yaml`, which stays on that Mac, and so does a change for one Mac, such as a shorter context on a Mac mini. The [manual](installer/README.md#local-models) has the details.
 
 ## Fan art
 
