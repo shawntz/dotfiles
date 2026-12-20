@@ -198,7 +198,14 @@ struct CompletionsCommand: BuiltinCommand {
             "          case $words[1] in",
         ]
         for command in commands {
-            let specs = command.options.map(optionSpec) + [completesModels(command) ? "'1:model:_shawn_models'" : "'*: :'"]
+            var specs = command.options.map(optionSpec)
+            if command.subcommands.isEmpty {
+                specs.append(completesModels(command) ? "'1:model:_shawn_models'" : "'*: :'")
+            } else {
+                // `shawn llm cluster serve <Tab>`: the action, then a model.
+                specs.append(quote("1:action:(" + command.subcommands.map(\.name).joined(separator: " ") + ")"))
+                specs.append(completesModels(command) ? "'2:model:_shawn_models'" : "'*: :'")
+            }
             lines.append("            \(word(command)))")
             lines.append("              _arguments -s \\")
             lines.append(specs.map { "                " + $0 }.joined(separator: " \\\n"))

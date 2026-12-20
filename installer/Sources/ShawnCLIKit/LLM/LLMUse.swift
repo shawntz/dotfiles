@@ -54,16 +54,24 @@ struct LLMUseCommand: BuiltinCommand {
                               context: copy.served?.context ?? copy.context ?? entry.context, maxOutput: copy.served?.maxOutput ?? entry.maxOutput)
         }
         let backend = entry.backend
-        guard backend != .exo else {
-            context.fail("shawn \(name): \(entry.alias) runs on exo, and 'shawn llm use' does not set up exo models yet")
+        guard backend != .exo || entry.hf != nil else {
+            context.fail("shawn \(name): \(entry.alias) runs on exo, which needs an hf: repository in its entry")
             return nil
         }
         var tokens = entry.context
         if backend == .mlx, let most = runtime.onDisk(entry, backend: .mlx, studioModels: [])?.shape?.maxContext, most > 0 { tokens = min(tokens, most) }
-        context.out.line(style.muted("· \(entry.alias) is not running. 'shawn llm serve \(entry.alias)' starts it; it can choose a shorter context "
-            + "when memory is short, so run 'shawn llm use \(entry.alias)' again after it starts"))
-        return AgentModel(alias: entry.alias, baseURL: "http://127.0.0.1:\(backend.defaultPort)/v1",
-                          apiModel: backend == .mlx ? MLXServer.apiModel : entry.alias, context: tokens, maxOutput: entry.maxOutput)
+        if backend == .exo {
+            context.out.line(style.muted("· \(entry.alias) is not running. 'shawn llm cluster serve \(entry.alias)' loads it on exo"))
+        } else {
+            context.out.line(style.muted("· \(entry.alias) is not running. 'shawn llm serve \(entry.alias)' starts it; it can choose a shorter context "
+                + "when memory is short, so run 'shawn llm use \(entry.alias)' again after it starts"))
+        }
+        let apiModel = switch backend {
+        case .mlx: MLXServer.apiModel
+        case .lmstudio: entry.alias
+        case .exo: entry.hf ?? entry.alias
+        }
+        return AgentModel(alias: entry.alias, baseURL: "http://127.0.0.1:\(backend.defaultPort)/v1", apiModel: apiModel, context: tokens, maxOutput: entry.maxOutput)
     }
 }
 

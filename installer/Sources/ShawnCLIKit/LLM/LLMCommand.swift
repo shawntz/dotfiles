@@ -15,7 +15,7 @@ struct LLMCommand: BuiltinCommand {
     var subcommands: [(name: String, summary: String)] { Self.commands.map { (Self.word($0), $0.summary) } }
 
     static let commands: [any BuiltinCommand] = [
-        LLMSetupCommand(), LLMDoctorCommand(), LLMListCommand(), LLMPullCommand(), LLMServeCommand(), LLMStopCommand(), LLMStatusCommand(), LLMUseCommand(), LLMBenchCommand(), LLMChatCommand(),
+        LLMSetupCommand(), LLMDoctorCommand(), LLMListCommand(), LLMPullCommand(), LLMServeCommand(), LLMStopCommand(), LLMStatusCommand(), LLMUseCommand(), LLMBenchCommand(), LLMChatCommand(), LLMClusterCommand(),
     ]
 
     /// `serve` for `llm serve`.

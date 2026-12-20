@@ -86,6 +86,8 @@ struct RunningModel: Equatable, Sendable {
     var isBusy = false
     /// Set when `shawn llm serve` started it.
     var served: ServedModel?
+    /// exo's id for it, which unloading it takes.
+    var exoInstance: String?
 
     var name: String { alias ?? model }
     var baseURL: String { "http://127.0.0.1:\(port)/v1" }
@@ -149,6 +151,10 @@ struct LLMRuntime {
             context.fail("shawn llm \(command): LM Studio's server is off, so nothing can reach \(found.name). 'shawn llm serve \(found.name)' turns it on")
             return nil
         }
+        guard !(found.backend == .exo && found.isBusy) else {
+            context.fail("shawn llm \(command): exo is still loading \(found.name). 'shawn llm cluster status' shows how far it is")
+            return nil
+        }
         return found
     }
 
@@ -156,6 +162,18 @@ struct LLMRuntime {
         let processes = await context.processes.all()
         let served = files.loadServed()
         return mlxServers(processes, served: served) + (await lmstudio.loaded(processes, registry: registry, served: served))
+            + (await exoModels(served: served))
+    }
+
+    /// What exo has loaded. It is asked only when something listens on its port, so that no other command waits for it.
+    private func exoModels(served: [ServedModel]) async -> [RunningModel] {
+        guard context.processes.isListening(port: ExoAPI.port), let cluster = await ExoAPI(http: context.services.localHTTP).state() else { return [] }
+        return cluster.instances.map { instance in
+            let record = served.first { $0.backend == ModelBackend.exo.rawValue && $0.model == instance.model }
+            return RunningModel(backend: .exo, alias: record?.alias ?? registry.model(repository: instance.model)?.alias, model: instance.model,
+                                apiModel: instance.model, context: instance.contextLength ?? record?.context, port: ExoAPI.port,
+                                isBusy: !instance.isReady, served: record, exoInstance: instance.id)
+        }
     }
 
     private func mlxServers(_ processes: [ProcessEntry], served: [ServedModel]) -> [RunningModel] {

@@ -150,6 +150,8 @@ shawn llm stop
 
 `use` adds the model to `~/.config/opencode/opencode.jsonc` and Pi's `~/.pi/agent/models.json` and `settings.json`, under the provider `local`, and changes nothing else in them, comments included. It backs each file up to `~/.shawn/backups` first. `shawn llm use <alias> --dry-run` prints the changes as a diff.
 
+A model too large for one Mac can run on several with exo. `shawn llm cluster init` checks the Mac, opens exo and prints what each Mac needs, including how to turn on RDMA over Thunderbolt 5, which is done in Recovery and which `shawn` leaves to you. `shawn llm cluster status` lists the Macs that joined and what keeps them off RDMA, and `shawn llm cluster serve <alias>` loads a model across them. On one Mac, a model that fits runs faster without exo.
+
 The installer app can download models too. Its LOCAL MODELS… screen lists what Hugging Face's mlx-community has, with each model's size and whether it fits this Mac. None is checked to begin with, and the checked ones download at the end of the run. `shawn llm pull mlx-community/<name>` downloads one that is not in the registry. A model added either way goes in `~/.config/shawn/llm.yaml`, which stays on that Mac, and so does a change for one Mac, such as a shorter context on a Mac mini. The [manual](installer/README.md#local-models) has the details.
 
 ## Fan art

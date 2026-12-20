@@ -96,7 +96,15 @@ struct LLMStopCommand: BuiltinCommand {
                 return false
             }
         case .exo:
-            return false
+            guard let instance = model.exoInstance else { return false }
+            if dryRun {
+                context.out.line(style.muted(LLMText.dryRun) + " would ask exo to unload \(model.name) (instance \(instance))")
+                return true
+            }
+            if let problem = await ExoAPI(http: context.services.localHTTP).delete(instance: instance) {
+                context.fail("shawn \(name): exo did not unload \(model.name): \(problem)")
+                return false
+            }
         }
         if let alias = model.served?.alias { try? runtime.record(nil, alias: alias, backend: model.backend) }
         context.out.line(style.ok("✓") + " stopped \(model.name) (\(model.backend.displayName))\(freed)")
@@ -160,7 +168,8 @@ struct LLMStatusCommand: BuiltinCommand {
             table.rows.append([
                 model.name, model.backend.displayName, model.isReachable ? String(model.port) : "off",
                 model.context.map(LLMText.tokens) ?? "?", model.memory.map(ByteText.short) ?? "?",
-                model.served.map { LLMText.duration(now.timeIntervalSince($0.startedAt)) + " ago" } ?? "not by shawn",
+                (model.backend == .exo && model.isBusy ? "loading, " : "")
+                    + (model.served.map { LLMText.duration(now.timeIntervalSince($0.startedAt)) + " ago" } ?? "not by shawn"),
             ])
         }
         for line in table.lines(paint: { row, column, text in row == nil ? style.muted(text) : (column == 0 ? style.accent(text) : text) }) {
@@ -174,11 +183,17 @@ struct LLMStatusCommand: BuiltinCommand {
         if studio.contains(where: { !$0.isReachable }) {
             context.out.line(style.muted("LM Studio's API server is off, so other programs cannot reach its models. 'shawn llm serve <alias>' turns it on."))
         }
+        if running.contains(where: { $0.backend == .exo }) {
+            context.out.line(style.muted("exo spreads its models over the Macs in the cluster. 'shawn llm cluster status' shows them."))
+        }
         if studio.count > 1 {
             context.out.line(style.muted("LM Studio does not say how much memory each of several models takes, so those numbers are their file sizes."))
         }
-        let total = running.compactMap(\.memory).reduce(0, +)
-        context.out.line(style.muted("\(ByteText.short(total)) of the \(ByteText.short(runtime.machine.gpuLimitBytes)) the GPU can use"))
+        // exo's models live on several Macs, so they do not count against this one.
+        if running.contains(where: { $0.backend != .exo }) {
+            let total = running.compactMap(\.memory).reduce(0, +)
+            context.out.line(style.muted("\(ByteText.short(total)) of the \(ByteText.short(runtime.machine.gpuLimitBytes)) the GPU can use"))
+        }
         return ExitCode.ok
     }
 }
