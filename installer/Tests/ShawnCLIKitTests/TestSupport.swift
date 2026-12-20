@@ -398,7 +398,7 @@ final class FakeClock: Clock, @unchecked Sendable {
 
 struct FakeInventory: Inventory {
     var packages: InstalledPackages
-    func installed() async -> InstalledPackages { packages }
+    func installed(_ managers: Set<PackageRef.Manager>) async -> InstalledPackages { packages }
 }
 
 struct FakeStatusGit: StatusGitProbing {

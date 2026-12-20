@@ -108,7 +108,7 @@ Some names live in the Swift code and stay mine after a fork: the `shawn` comman
 
 ## The `shawn` command
 
-The installer puts `shawn` in `~/.local/bin`. `shawn` has 34 commands, and [`cli.yaml`](installer/config/cli.yaml) defines 14 of them. Adding one takes a few lines of YAML and no rebuild. This one is a made-up example:
+The installer puts `shawn` in `~/.local/bin`. `shawn` has 36 commands, and [`cli.yaml`](installer/config/cli.yaml) defines 14 of them. Adding one takes a few lines of YAML and no rebuild. This one is a made-up example:
 
 ```yaml
 commands:
@@ -125,6 +125,8 @@ shawn add cask figma --pr
 ```
 
 That installs Figma, adds its line to `steps/04-apps.yaml`, commits it on a branch, pushes and opens a pull request. After the merge, every Mac with `shawn` pulls the change on its next command, and `shawn install` installs it there. A new Mac fetches it when the app starts.
+
+`shawn remove cask figma --pr` does the reverse. It uninstalls Figma with Homebrew and opens a pull request that deletes the line.
 
 `shawn help` lists every command. The [manual](installer/README.md) covers every built-in command and flag, how `shawn` updates itself, and how to build, sign and release the app.
 
