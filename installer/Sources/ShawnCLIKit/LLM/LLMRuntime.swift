@@ -30,6 +30,7 @@ struct LLMFiles {
 
     var state: URL { directory.appendingPathComponent("state.json") }
     var sizes: URL { directory.appendingPathComponent("sizes.json") }
+    var bench: URL { directory.appendingPathComponent("bench.jsonl") }
     func log(_ alias: String) -> URL { directory.appendingPathComponent("logs/\(alias).log") }
 
     private struct State: Codable { var served: [ServedModel] }
@@ -122,6 +123,34 @@ struct LLMRuntime {
     }
 
     // MARK: What is running
+
+    /// The running model `word` names, or the only one that can be reached. Prints why there is none.
+    func reachableModel(_ word: String?, command: String) async -> RunningModel? {
+        let running = await running()
+        let found: RunningModel
+        if let word {
+            let alias = registry.model(word)?.alias ?? word
+            guard let match = running.first(where: { $0.alias == alias || $0.model == word || $0.apiModel == word }) else {
+                context.fail("shawn llm \(command): \(word) is not running. Start it with: shawn llm serve \(alias)")
+                return nil
+            }
+            found = match
+        } else {
+            let reachable = running.filter(\.isReachable)
+            guard reachable.count == 1, let only = reachable.first else {
+                context.fail(reachable.isEmpty
+                    ? "shawn llm \(command): no model is running where it can be reached. Start one with: shawn llm serve <alias>"
+                    : "shawn llm \(command): \(reachable.count) models are running (\(reachable.map(\.name).joined(separator: ", "))). Name one")
+                return nil
+            }
+            found = only
+        }
+        guard found.isReachable else {
+            context.fail("shawn llm \(command): LM Studio's server is off, so nothing can reach \(found.name). 'shawn llm serve \(found.name)' turns it on")
+            return nil
+        }
+        return found
+    }
 
     func running() async -> [RunningModel] {
         let processes = await context.processes.all()

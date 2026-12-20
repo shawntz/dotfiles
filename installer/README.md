@@ -508,6 +508,8 @@ models:
 | `shawn llm stop [alias] [--all] [--dry-run]` | Without an alias it stops the one model `serve` started, and `--all` stops every one. Neither touches a model you loaded yourself, which stops only when you name it. LM Studio's server goes off again when `serve` turned it on. |
 | `shawn llm status` | Each model in memory, its backend, port, context and memory, and the address agents should use. |
 | `shawn llm use <alias> [--agent opencode\|pi\|all] [--dry-run]` | Makes the model the default in OpenCode, Pi or both, under the provider `local`. [Agents](#agents) has the details. |
+| `shawn llm bench [alias] [--prompt N[,N...]] [--output N] [--runs N] [--csv FILE] [--dry-run]` | Times a running model. After one short warm-up request it sends each prompt size (512 and 4,096 tokens by default) `--runs` times and prints a table with a median row. Each prompt starts with a line no earlier one had, so no prompt cache answers for the model, and the server's own token counts are used. TTFT is the time to the first token, prefill is the uncached prompt tokens divided by TTFT, and decode is the output tokens divided by the time from the first token to the last. Every run goes into `~/.shawn/llm/bench.jsonl` with this Mac's chip and memory, and `--csv` writes the runs to a file too. |
+| `shawn llm chat [alias] [--port N] [--no-open] [--dry-run]` | Serves `llm/chat.html` on 127.0.0.1 and opens it. The page talks to the model through `shawn`, so the model's server needs no browser access of its own, and its Content-Security-Policy lets it load nothing else. `shawn` answers only requests that name its own address in `Host` and `Origin`. Closing the page or pressing Stop ends the reply, and with it the model's work. With no alias and exo running, it opens exo's dashboard instead. Ctrl-C stops the page and leaves the model running. |
 
 ### Context and memory
 
@@ -530,7 +532,7 @@ The longest reply is at most a quarter of the context. Compaction keeps each age
 
 ### Files
 
-`~/.shawn/llm/state.json` records what `serve` started: alias, backend, port, PID and context. `status` and `stop` look at the running processes and at LM Studio first and use the file only for details, so a crashed server or a model loaded by hand is never missed. Server output goes to `~/.shawn/llm/logs/<alias>.log`.
+`~/.shawn/llm/state.json` records what `serve` started: alias, backend, port, PID and context. `status` and `stop` look at the running processes and at LM Studio first and use the file only for details, so a crashed server or a model loaded by hand is never missed. Server output goes to `~/.shawn/llm/logs/<alias>.log`, and `bench` adds one JSON line per run to `~/.shawn/llm/bench.jsonl`.
 
 ## How changes reach your other Macs
 
