@@ -94,6 +94,7 @@ items:
   - brew: cmake
   - brew: htop
   - brew: mlx
+  - brew: mlx-lm
   - brew: opencode
   - brew: pkgconf
   - brew: wimlib
