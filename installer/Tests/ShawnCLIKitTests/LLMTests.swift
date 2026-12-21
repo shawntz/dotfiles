@@ -51,6 +51,23 @@ final class FakeLocalHTTP: LocalHTTP, @unchecked Sendable {
 
     var requests: [String] { lock.withLock { log } }
 
+    private var streams: [String: [[StreamedLine]]] = [:]
+
+    /// Streamed answers for `path`, one per request in order; the last one repeats.
+    func stream(_ path: String, _ answers: [[StreamedLine]]) {
+        lock.withLock { streams[path] = answers }
+    }
+
+    func stream(_ url: URL, body: Data, timeout: TimeInterval) async -> (status: Int, lines: [StreamedLine])? {
+        let key = "\(url.port ?? 0)\(url.path)"
+        return lock.withLock {
+            log.append("STREAM \(key) " + String(decoding: body, as: UTF8.self))
+            guard var queue = streams[key], let first = queue.first else { return nil }
+            if queue.count > 1 { queue.removeFirst(); streams[key] = queue }
+            return (200, first)
+        }
+    }
+
     func send(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval) async -> (status: Int, body: Data)? {
         let key = "\(url.port ?? 0)\(url.path)"
         let answer: (Int, String)? = lock.withLock {
@@ -643,5 +660,99 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(moved.piSettings.path, "/elsewhere/pi/settings.json")
         let relative = AgentFiles(environment: .sandbox(root: directory.url, baseEnvironment: ["XDG_CONFIG_HOME": "config"]))
         XCTAssertEqual(relative.opencode, plain.opencode, "a relative path is ignored, as the XDG spec says")
+    }
+
+    // MARK: bench
+
+    private func reply(prompt: Int, output: Int, first: Double, last: Double) -> [StreamedLine] {
+        [
+            StreamedLine(text: #"data: {"choices":[{"delta":{"role":"assistant"}}]}"#, elapsed: 0.01),
+            StreamedLine(text: #"data: {"choices":[{"delta":{"content":"1"}}]}"#, elapsed: first),
+            StreamedLine(text: "", elapsed: first),
+            StreamedLine(text: #"data: {"choices":[{"delta":{"content":"2"}}]}"#, elapsed: last),
+            StreamedLine(text: #"data: {"choices":[],"usage":{"prompt_tokens":\#(prompt),"completion_tokens":\#(output)}}"#, elapsed: last),
+            StreamedLine(text: "data: [DONE]", elapsed: last),
+        ]
+    }
+
+    func testBenchMeasuresEachRunAndKeepsTheRecords() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        setup.http.stream("8080/v1/chat/completions", [
+            reply(prompt: 70, output: 8, first: 0.2, last: 0.3),
+            reply(prompt: 1000, output: 100, first: 0.5, last: 2.5),
+            reply(prompt: 1000, output: 100, first: 1.0, last: 3.0),
+        ])
+        let csv = setup.home.appendingPathComponent("bench.csv")
+        let code = await setup.run(["bench", "--prompt", "1000", "--output", "100", "--runs", "2", "--csv", csv.path])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.hasSuffix("""
+        measuring small on mlx_lm.server (http://127.0.0.1:8080/v1): 2 runs of 1,000 prompt tokens, 100 output tokens each, after one warm-up request
+
+        PROMPT   CACHED   TTFT     PREFILL       OUTPUT   DECODE
+        1,000    0        0.50 s   2,000 tok/s   100      50.0 tok/s
+        1,000    0        1.00 s   1,000 tok/s   100      50.0 tok/s
+        median            0.75 s   1,500 tok/s            50.0 tok/s
+        · added 2 runs to ~/.shawn/llm/bench.jsonl
+        · wrote ~/bench.csv
+
+        """), setup.out)
+        let requests = setup.http.requests.filter { $0.hasPrefix("STREAM 8080/v1/chat/completions") }
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertTrue(requests[1].contains(#""max_tokens":100"#) && requests[1].contains(#""model":"default_model""#) && requests[1].contains(#""include_usage":true"#), requests[1])
+        XCTAssertNotEqual(requests[1].prefix(120), requests[2].prefix(120), "each prompt starts differently")
+        let history = setup.file(".shawn/llm/bench.jsonl")?.split(separator: "\n") ?? []
+        XCTAssertEqual(history.count, 2)
+        XCTAssertTrue(history[0].contains(#""decode_tps":50"#) && history[0].contains(#""model":"small""#) && history[0].contains(#""chip":"Apple M3 Ultra""#), String(history[0]))
+        let rows = (try? String(contentsOf: csv, encoding: .utf8))?.split(separator: "\n") ?? []
+        XCTAssertEqual(rows.first.map(String.init), BenchRecord.csvHeader)
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(rows[1].hasSuffix(",small,mlx,mlx-community/Small-4bit,131072,1000,0,100,0.500,2000.000,50.000"), String(rows[1]))
+    }
+
+    func testBenchNeedsARunningModelThatHasRoom() async {
+        let setup = makeSetup()
+        let none = await setup.run(["bench"])
+        XCTAssertEqual(none, ExitCode.usage)
+        XCTAssertEqual(setup.err, "✗ shawn llm bench: no model is running where it can be reached. Start one with: shawn llm serve <alias>\n")
+
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        let big = await setup.run(["bench", "small", "--prompt", "200000"])
+        XCTAssertEqual(big, ExitCode.usage)
+        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm bench: a 200,000-token prompt and 256 output tokens do not fit in the 131,072-token context small was served with\n"), setup.err)
+
+        let dry = await setup.run(["bench", "--dry-run"])
+        XCTAssertEqual(dry, 0, setup.err)
+        XCTAssertTrue(setup.out.hasSuffix("[dry-run] would measure small on mlx_lm.server (http://127.0.0.1:8080/v1): one warm-up request, then 3 runs of 512 and 4,096 prompt tokens, 256 output tokens each\n[dry-run] would add the runs to ~/.shawn/llm/bench.jsonl\n"), setup.out)
+        XCTAssertFalse(setup.http.requests.contains { $0.hasPrefix("STREAM") })
+    }
+
+    // MARK: chat
+
+    func testChatOpensExosDashboardWhenExoRuns() async {
+        let setup = makeSetup()
+        setup.http.answer("52415/node_id", #"{"node_id":"abc"}"#)
+        let code = await setup.run(["chat", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.out, "[dry-run] would open exo's dashboard, http://localhost:52415/\n")
+    }
+
+    func testChatNeedsAReachableModel() async {
+        let setup = makeSetup()
+        let code = await setup.run(["chat", "small"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm chat: small is not running. Start it with: shawn llm serve small\n")
+
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        setup.harness.sandbox.directory.write("config/llm/chat.html", "<p>chat</p>")
+        let dry = await setup.run(["chat", "--dry-run", "--no-open"])
+        XCTAssertEqual(dry, 0, setup.err)
+        XCTAssertTrue(setup.out.hasSuffix("[dry-run] would serve a chat page for small on 127.0.0.1, a free port, and print it\n"), setup.out)
     }
 }

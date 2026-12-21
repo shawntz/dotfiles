@@ -140,6 +140,8 @@ shawn llm list                     # each model's size, whether it is downloaded
 shawn llm pull deepseek-qwen-4b    # 3 GB from Hugging Face
 shawn llm serve deepseek-qwen-4b   # starts mlx_lm.server on port 8080 and waits for a reply
 shawn llm use deepseek-qwen-4b     # makes it OpenCode's and Pi's default model, as local/deepseek-qwen-4b
+shawn llm bench                    # time to first token, prefill and decode speed, kept in ~/.shawn/llm/bench.jsonl
+shawn llm chat                     # a chat page in the browser that loads nothing from the internet
 shawn llm status                   # what is running, on which port, with how much memory
 shawn llm stop
 ```
