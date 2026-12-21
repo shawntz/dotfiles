@@ -184,7 +184,7 @@ struct ServeRun {
         let spare = Self.promptCacheBytes(gpuLimit: runtime.machine.gpuLimitBytes, used: used, weights: model.sizeBytes,
                                           context: model.shape?.contextBytes(tokens) ?? model.sizeBytes / 5)
         let arguments = ["--model", repository, "--host", "127.0.0.1", "--port", String(port), "--max-tokens", String(entry.maxOutput),
-                         "--prompt-cache-bytes", String(spare), "--allowed-origins", "http://127.0.0.1:\(port)"]
+                         "--prompt-cache-bytes", String(spare)] + Self.lowMemory + ["--allowed-origins", "http://127.0.0.1:\(port)"]
         // Offline, so that a request for some other model is an error and not a download.
         var request = ProcessRequest(tool ?? MLXServer.program, arguments, environment: context.childEnvironment(["HF_HUB_OFFLINE": "1"]))
         request.currentDirectory = context.environment.home
@@ -226,11 +226,19 @@ struct ServeRun {
         return await ready(served)
     }
 
-    /// The most mlx_lm.server may keep of finished conversations. Without a limit it keeps ten, and ten long ones can fill
-    /// the memory. It keeps up to three copies of each conversation, and trims only when the next request starts, so this
-    /// leaves room for three full contexts besides the weights, the overhead and other models.
+    /// Reads and answers one request at a time, and reads a prompt 512 tokens at a time instead of 2,048. A GPU that runs
+    /// out of memory ends mlx_lm.server's worker for good, and two long prompts at once are how an agent gets there.
+    static let lowMemory = ["--prompt-concurrency", "1", "--decode-concurrency", "1", "--prefill-step-size", "512"]
+
+    /// The most mlx_lm.server may keep of finished conversations. One and a half full contexts, and half a gigabyte for what
+    /// each copy takes whatever its length, so a short request in between does not push a long conversation out and make
+    /// the model read it again. The server trims only when the next request starts and adds up to two copies until then,
+    /// so on a full Mac this is less, to leave room for three full contexts besides the weights, the overhead and other
+    /// models.
     static func promptCacheBytes(gpuLimit: Int64, used: Int64, weights: Int64, context: Int64) -> Int64 {
-        max(1_000_000_000, gpuLimit - used - weights - MemoryEstimate.overhead - 3 * context)
+        let enough = context + context / 2 + 500_000_000
+        let spare = gpuLimit - used - weights - MemoryEstimate.overhead - 3 * context
+        return max(1_000_000_000, min(enough, spare))
     }
 
     private func waitForMLX(pid: Int32, port: Int) async -> LLMRuntime.Readiness {

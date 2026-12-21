@@ -250,7 +250,8 @@ final class LLMTests: XCTestCase {
         let start = setup.harness.launcher.requests.last
         XCTAssertEqual(start?.executable, setup.harness.sandbox.bin.appendingPathComponent("mlx_lm.server").path)
         XCTAssertEqual(start?.arguments, ["--model", "mlx-community/Small-4bit", "--host", "127.0.0.1", "--port", "8080", "--max-tokens", "8192",
-                                          "--prompt-cache-bytes", "46597343636", "--allowed-origins", "http://127.0.0.1:8080"])
+                                          "--prompt-cache-bytes", "1000000000", "--prompt-concurrency", "1", "--decode-concurrency", "1",
+                                          "--prefill-step-size", "512", "--allowed-origins", "http://127.0.0.1:8080"])
         XCTAssertEqual(start?.environment["HF_HUB_OFFLINE"], "1", "a request for another model must not download it")
         XCTAssertEqual(setup.http.requests.last, #"POST 8080/v1/chat/completions {"max_tokens":1,"messages":[{"content":"Hi","role":"user"}],"model":"default_model"}"#)
         XCTAssertEqual(setup.out, """
@@ -337,7 +338,7 @@ final class LLMTests: XCTestCase {
         let code = await setup.run(["serve", "small", "--port", "9090", "--dry-run"])
         XCTAssertEqual(code, 0, setup.err)
         XCTAssertEqual(setup.out, """
-        [dry-run] would run mlx_lm.server --model mlx-community/Small-4bit --host 127.0.0.1 --port 9090 --max-tokens 8192 --prompt-cache-bytes 46597343636 --allowed-origins http://127.0.0.1:9090
+        [dry-run] would run mlx_lm.server --model mlx-community/Small-4bit --host 127.0.0.1 --port 9090 --max-tokens 8192 --prompt-cache-bytes 1000000000 --prompt-concurrency 1 --decode-concurrency 1 --prefill-step-size 512 --allowed-origins http://127.0.0.1:9090
         [dry-run] would wait for a reply, then record small with 131,072 tokens of context in ~/.shawn/llm/state.json
         [dry-run] would log to ~/.shawn/llm/logs/small.log
 
@@ -616,8 +617,11 @@ final class LLMTests: XCTestCase {
                        [ProcessEntry(pid: 123, parent: 1, command: "/usr/bin/python3 -m mlx_lm.server"), ProcessEntry(pid: 9, parent: 1, command: "x")])
     }
 
-    func testThePromptCacheLeavesRoomForThreeContexts() {
-        XCTAssertEqual(ServeRun.promptCacheBytes(gpuLimit: 48 * Self.gigabyte, used: 0, weights: 20 * Self.gigabyte, context: 4 * Self.gigabyte), 15 * Self.gigabyte)
+    func testThePromptCacheHoldsOneLongConversationAndLeavesRoomForThreeContexts() {
+        XCTAssertEqual(ServeRun.promptCacheBytes(gpuLimit: 48 * Self.gigabyte, used: 0, weights: 20 * Self.gigabyte, context: 4 * Self.gigabyte), 6_500_000_000,
+                       "one and a half contexts and half a gigabyte, however much is free")
+        XCTAssertEqual(ServeRun.promptCacheBytes(gpuLimit: 48 * Self.gigabyte, used: 0, weights: 32 * Self.gigabyte, context: 4 * Self.gigabyte), 3 * Self.gigabyte,
+                       "less when that would not leave room for three contexts")
         XCTAssertEqual(ServeRun.promptCacheBytes(gpuLimit: 19 * Self.gigabyte, used: 9 * Self.gigabyte, weights: 3 * Self.gigabyte, context: 4 * Self.gigabyte), Self.gigabyte,
                        "never under 1 GB")
     }
