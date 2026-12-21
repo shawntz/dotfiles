@@ -27,8 +27,8 @@ items:
     app: balenaEtcher.app
   - cask: claude
     app: Claude.app
-  - cask: cursor
-    app: Cursor.app
+  - cask: grok-build-app
+    app: Grok Build.app
   - cask: daisydisk
     app: DaisyDisk.app
     note: paid; needs your license
@@ -39,7 +39,6 @@ items:
   - cask: framer
     app: Framer.app
   - cask: github
-    app: GitHub Desktop.app
   - cask: google-chrome
     app: Google Chrome.app
   - cask: google-drive
@@ -74,7 +73,7 @@ items:
     app: SF Symbols.app
   - cask: slack
     app: Slack.app
-  - cask: shawntz/tap/slick     # the tap had no slick cask on 2026-11-15; this item fails until it has one
+  - cask: shawntz/tap/slick
     app: Slick.app
   - cask: shawntz/tap/splay
     app: Splay.app
@@ -108,7 +107,7 @@ items:
     note: paid; needs the Apple Account that bought it
 
   # ── Direct downloads ───────────────────────────────────────────────────
-  - download: https://dl.aeromail.ai/desktop/dogfood/Aero-Dogfood-latest-mac-universal.dmg
-    name: Aero Dogfood
-    app: Aero Dogfood.app
-    team_id: ZL4K35VM2L
+#  - download: https://dl.aeromail.ai/desktop/dogfood/Aero-Dogfood-latest-mac-universal.dmg
+#    name: Aero Dogfood
+#    app: Aero Dogfood.app
+#    team_id: ZL4K35VM2L
