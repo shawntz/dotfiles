@@ -3,11 +3,11 @@ import Foundation
 struct LLMCommand: BuiltinCommand {
     let name = "llm"
     let section = BuiltinSection.models
-    let summary = "Set up, download and serve local models"
+    let summary = "Set up, download and serve local models, and point agents at them"
     let usage = "<command> [arguments]"
     let details: String? = """
     The models are in llm/models.yaml in the config, and this Mac's own are in ~/.config/shawn/llm.yaml. \
-    From a fresh Mac: shawn llm setup, shawn llm pull <alias>, shawn llm serve <alias>. \
+    From a fresh Mac: shawn llm setup, shawn llm pull <alias>, shawn llm serve <alias>, shawn llm use <alias>. \
     'shawn llm <command> --help' explains each command.
     """
 
@@ -15,7 +15,7 @@ struct LLMCommand: BuiltinCommand {
     var subcommands: [(name: String, summary: String)] { Self.commands.map { (Self.word($0), $0.summary) } }
 
     static let commands: [any BuiltinCommand] = [
-        LLMSetupCommand(), LLMDoctorCommand(), LLMListCommand(), LLMPullCommand(), LLMServeCommand(), LLMStopCommand(), LLMStatusCommand(),
+        LLMSetupCommand(), LLMDoctorCommand(), LLMListCommand(), LLMPullCommand(), LLMServeCommand(), LLMStopCommand(), LLMStatusCommand(), LLMUseCommand(),
     ]
 
     /// `serve` for `llm serve`.

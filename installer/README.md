@@ -471,7 +471,7 @@ The YAML commands in `cli.yaml` are `claude`, `codex` and `grok`, then `ports`, 
 
 ## Local models
 
-`shawn llm` serves open models with `mlx_lm.server` (from Homebrew's mlx-lm) or LM Studio, and keeps track of what runs where.
+`shawn llm` serves open models with `mlx_lm.server` (from Homebrew's mlx-lm) or LM Studio, keeps track of what runs where, and points OpenCode and Pi at them.
 
 ### The registry
 
@@ -507,12 +507,26 @@ models:
 | `shawn llm serve <alias> [--backend mlx\|lmstudio] [--ctx N] [--port N] [--force] [--dry-run]` | Starts the model and waits for a one-token reply, because mlx_lm.server answers its health check before the model is loaded. It refuses a model that another backend already has loaded, a port another program uses, and a model that would not fit even with a short context (`--force` starts it anyway). Serving a model that is already running changes nothing. |
 | `shawn llm stop [alias] [--all] [--dry-run]` | Without an alias it stops the one model `serve` started, and `--all` stops every one. Neither touches a model you loaded yourself, which stops only when you name it. LM Studio's server goes off again when `serve` turned it on. |
 | `shawn llm status` | Each model in memory, its backend, port, context and memory, and the address agents should use. |
+| `shawn llm use <alias> [--agent opencode\|pi\|all] [--dry-run]` | Makes the model the default in OpenCode, Pi or both, under the provider `local`. [Agents](#agents) has the details. |
 
 ### Context and memory
 
 The estimate is the weights, plus the keys and values of a full context as the model's `config.json` describes them, plus 1 GB. The GPU's share of the memory is macOS's `iogpu.wired_limit_mb` when it is set, and otherwise what Metal reports, about three quarters of the RAM. `serve` asks for the registry's context and halves it until the estimate fits next to what other models hold, down to 8,192 tokens. An explicit `--ctx` is used as given, with a warning when it probably does not fit.
 
 LM Studio loads the model with that context, `lms load <key> --context-length N --identifier <alias>`. A model it already has with another context is unloaded first, and one that is answering a request is left alone. `mlx_lm.server` has no context setting: a model takes what its prompt needs. For it the number is what `status` reports and what agents are told. `serve` passes `--prompt-cache-bytes` so that the finished conversations it keeps cannot fill the memory, and it starts the server with `HF_HUB_OFFLINE=1`, so a request that names another model fails instead of downloading it.
+
+### Agents
+
+`use` edits each agent's own settings files and changes nothing else in them. It reads the files, changes the text of the keys it sets and leaves the rest alone, so comments, order and spacing stay. It reads every file before it writes any, so a file it cannot read stops the run before anything changes. It does not write through a link, such as a settings file linked from another dotfiles repository, and says where the link points instead. A changed file goes to `~/.shawn/backups/<run>/` first, and a run with nothing new changes nothing.
+
+| agent | files | what `use` sets |
+|---|---|---|
+| OpenCode 2.5 | `$XDG_CONFIG_HOME/opencode/opencode.jsonc`, or `opencode.json` when only that exists (`~/.config` without the variable) | `providers.local`, with the package `@opencode/ai/providers/openai-compatible`, the server's address and one model with its context and output limits, and `model: local/<alias>` |
+| Pi | `models.json` and `settings.json` in `$PI_CODING_AGENT_DIR` (`~/.pi/agent` without it) | `providers.local` in `models.json`, with `api: openai-completions` and one model, and `defaultProvider` and `defaultModel` in `settings.json` |
+
+The provider `local` belongs to `use`. It holds one model, the one last used, at the address of the server that runs it: port 8080 for `mlx_lm.server` and 1234 for LM Studio. Requests to `mlx_lm.server` name the model `default_model`, which always means the model the server has. A real name would make the server swap in that model from disk when the settings name one it no longer serves. LM Studio's name is the alias that `serve` gives the model. A model that is not running gets the registry's context, so run `use` again after `serve` when memory made it pick less. OpenCode also lists LM Studio's models by itself, as `lmstudio/<key>`.
+
+The longest reply is at most a quarter of the context. Compaction keeps each agent's defaults with the registry's 131,072-token context: OpenCode keeps 15,000 recent tokens and Pi keeps 20,000. With less than about 96,000 tokens, `use` lowers what they keep to a quarter of the room before compaction starts, so a summary does not fill the window again within a few turns. Pi takes the change for the one model in `compaction.modelOverrides`. OpenCode's `compaction.keep.tokens` applies to every model, so `use` records in `~/.shawn/llm/agents.json` what it wrote and what was there before. When a model with a larger context comes next, `use` puts the old value back, unless you changed it in the meantime.
 
 ### Files
 

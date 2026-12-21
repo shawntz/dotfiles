@@ -529,7 +529,119 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(setup.out.contains("            serve)\n              _arguments -s \\\n"), setup.out)
         XCTAssertTrue(setup.out.contains("'1:model:_shawn_models'"))
         XCTAssertTrue(setup.out.contains("'--backend[mlx or lmstudio, instead of the registry'\\''s choice]:name:(mlx lmstudio)'"), setup.out)
-        XCTAssertTrue(setup.out.contains("'llm:Set up, download and serve local models'"))
+        XCTAssertTrue(setup.out.contains("'llm:Set up, download and serve local models, and point agents at them'"), setup.out)
+        XCTAssertTrue(setup.out.contains("'--agent[The agent to set up: opencode, pi, or all (the default)]:name:(opencode pi all)'"), setup.out)
         XCTAssertTrue(setup.out.contains("shawn --no-update llm list --names"))
+    }
+
+    // MARK: use
+
+    func testUseMergesIntoBothAgentsBacksUpAndThenChangesNothing() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        setup.harness.sandbox.directory.write("home/.config/opencode/opencode.json", "{\n  // mine\n  \"theme\": \"dark\"\n}\n")
+        let code = await setup.run(["use", "small"])
+        XCTAssertEqual(code, 0, setup.err)
+        let opencode = setup.file(".config/opencode/opencode.json") ?? ""
+        XCTAssertTrue(opencode.hasPrefix("{\n  // mine\n  \"theme\": \"dark\",\n  \"providers\": {\n    \"local\": {\n"), opencode)
+        let parsed = try? JSONCText(opencode)
+        XCTAssertEqual(parsed?.value(at: ["model"]), "local/small")
+        XCTAssertEqual(parsed?.value(at: ["providers", "local", "settings", "baseURL"]), "http://127.0.0.1:8080/v1")
+        XCTAssertEqual(parsed?.value(at: ["providers", "local", "models", "small", "limit"]), ["context": 131_072, "input": 122_880, "output": 8_192])
+        let settings = try? JSONCText(setup.file(".pi/agent/settings.json") ?? "")
+        XCTAssertEqual(settings?.value, ["defaultProvider": "local", "defaultModel": "default_model"])
+        XCTAssertEqual((try? JSONCText(setup.file(".pi/agent/models.json") ?? ""))?.value(at: ["providers", "local", "models"]),
+                       [["id": "default_model", "name": "small", "input": ["text"], "contextWindow": 131_072, "maxTokens": 8_192]])
+        let backups = setup.home.appendingPathComponent(".shawn/backups")
+        let saved = FileManager.default.enumerator(atPath: backups.path)?.compactMap { $0 as? String }.filter { $0.hasSuffix("opencode.json") } ?? []
+        XCTAssertEqual(saved.count, 1, "the old file is kept")
+        XCTAssertTrue(setup.out.contains("✓ updated ~/.config/opencode/opencode.json (the old one is in ~/.shawn/backups/"), setup.out)
+        XCTAssertTrue(setup.out.contains("✓ created ~/.pi/agent/models.json\n"), setup.out)
+        XCTAssertTrue(setup.out.hasSuffix("✓ OpenCode and Pi now use local/small (http://127.0.0.1:8080/v1, 131,072 tokens)\n"), setup.out)
+
+        let again = await setup.run(["use", "small"])
+        XCTAssertEqual(again, 0, setup.err)
+        XCTAssertTrue(setup.out.hasSuffix("✓ OpenCode and Pi already use local/small (http://127.0.0.1:8080/v1, 131,072 tokens). Nothing changed\n"), setup.out)
+        XCTAssertEqual(setup.file(".config/opencode/opencode.json"), opencode)
+    }
+
+    func testUseDryRunPrintsTheDiffAndWritesNothing() async {
+        let setup = makeSetup()
+        setup.harness.sandbox.directory.write("home/.pi/agent/settings.json", "{\n  \"defaultProvider\": \"anthropic\",\n  \"defaultModel\": \"claude\"\n}\n")
+        let code = await setup.run(["use", "small", "--agent", "pi", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.hasPrefix("· small is not running. 'shawn llm serve small' starts it;"), setup.out)
+        XCTAssertTrue(setup.out.contains("[dry-run] would create ~/.pi/agent/models.json\n@@ -0,0 +1,23 @@\n+{\n"), setup.out)
+        XCTAssertTrue(setup.out.contains("""
+        [dry-run] would change ~/.pi/agent/settings.json
+        @@ -1,4 +1,4 @@
+         {
+        -  "defaultProvider": "anthropic",
+        -  "defaultModel": "claude"
+        +  "defaultProvider": "local",
+        +  "defaultModel": "default_model"
+         }
+
+        """), setup.out)
+        XCTAssertTrue(setup.out.hasSuffix("· Pi's default model was anthropic/claude\n[dry-run] nothing was written\n"), setup.out)
+        XCTAssertFalse(setup.out.contains("opencode"))
+        XCTAssertNil(setup.file(".pi/agent/models.json"))
+        XCTAssertEqual(setup.file(".pi/agent/settings.json"), "{\n  \"defaultProvider\": \"anthropic\",\n  \"defaultModel\": \"claude\"\n}\n")
+    }
+
+    func testAFileUseCannotReadLeavesEveryFileAlone() async {
+        let setup = makeSetup()
+        setup.harness.sandbox.directory.write("home/.config/opencode/opencode.json", "{\n  \"a\": 1\n  \"b\": 2\n}\n")
+        let code = await setup.run(["use", "small"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm use: ~/.config/opencode/opencode.json, line 3: expected a comma or a closing brace. Fix it, then run this again; nothing was changed\n")
+        XCTAssertNil(setup.file(".pi/agent/models.json"))
+        XCTAssertNil(setup.file(".pi/agent/settings.json"))
+    }
+
+    func testUseDoesNotWriteThroughALink() async {
+        let setup = makeSetup()
+        let target = setup.harness.sandbox.directory.write("home/dotfiles/opencode.json", "{}\n")
+        let link = setup.home.appendingPathComponent(".config/opencode/opencode.json")
+        try? FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let code = await setup.run(["use", "small", "--agent", "opencode"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertTrue(setup.err.hasPrefix("✗ shawn llm use: ~/.config/opencode/opencode.json is a link to ~/dotfiles/opencode.json, and 'shawn llm use' does not write through links."), setup.err)
+        XCTAssertEqual(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path), target.path)
+        XCTAssertEqual(setup.file("dotfiles/opencode.json"), "{}\n")
+    }
+
+    func testUseRefusesExoModelsForNow() async {
+        let setup = makeSetup()
+        let code = await setup.run(["use", "cluster"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm use: cluster runs on exo, and 'shawn llm use' does not set up exo models yet\n")
+    }
+
+    func testASmallContextLowersOpenCodesKeepUntilALargerOneIsInUse() async {
+        let setup = makeSetup(local: "models:\n  tiny:\n    hf: mlx-community/Tiny-4bit\n    context: 32768\n")
+        setup.harness.sandbox.directory.write("home/.config/opencode/opencode.json", "{\n  \"theme\": \"dark\"\n}\n")
+        _ = await setup.run(["use", "tiny", "--agent", "opencode"])
+        XCTAssertEqual((try? JSONCText(setup.file(".config/opencode/opencode.json") ?? ""))?.value(at: ["compaction"]), ["keep": ["tokens": 5_000]])
+        XCTAssertTrue(setup.out.contains("· OpenCode keeps 5,000 tokens when it compacts, for every model, until a model with a larger context is in use\n"), setup.out)
+        XCTAssertEqual(setup.file(".shawn/llm/agents.json"), "{\n  \"opencodeKeep\" : {\n    \"wrote\" : 5000\n  }\n}")
+        _ = await setup.run(["use", "small", "--agent", "opencode"])
+        XCTAssertNil((try? JSONCText(setup.file(".config/opencode/opencode.json") ?? ""))?.value(at: ["compaction"]), setup.file(".config/opencode/opencode.json") ?? "")
+        XCTAssertNil(setup.file(".shawn/llm/agents.json"), "nothing left to put back")
+    }
+
+    func testAgentFilesFollowTheirEnvironmentVariables() {
+        let directory = TempDirectory()
+        let plain = AgentFiles(environment: .sandbox(root: directory.url, baseEnvironment: [:]))
+        XCTAssertEqual(plain.opencode.path, directory.url.path + "/home/.config/opencode/opencode.jsonc")
+        XCTAssertEqual(plain.piModels.path, directory.url.path + "/home/.pi/agent/models.json")
+        let moved = AgentFiles(environment: .sandbox(root: directory.url, baseEnvironment: ["XDG_CONFIG_HOME": "/elsewhere/config", "PI_CODING_AGENT_DIR": "/elsewhere/pi"]))
+        XCTAssertEqual(moved.opencode.path, "/elsewhere/config/opencode/opencode.jsonc")
+        XCTAssertEqual(moved.piSettings.path, "/elsewhere/pi/settings.json")
+        let relative = AgentFiles(environment: .sandbox(root: directory.url, baseEnvironment: ["XDG_CONFIG_HOME": "config"]))
+        XCTAssertEqual(relative.opencode, plain.opencode, "a relative path is ignored, as the XDG spec says")
     }
 }

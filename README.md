@@ -132,18 +132,21 @@ That installs Figma, adds its line to `steps/04-apps.yaml`, commits it on a bran
 
 ## Local models
 
-`shawn llm` downloads open models, serves them on this Mac and says which ones fit in its memory. The models are listed in [`llm/models.yaml`](installer/config/llm/models.yaml), and nothing is downloaded until you ask. On a new Mac, once the installer has finished:
+`shawn llm` downloads open models, serves them on this Mac, says which ones fit in its memory, and points OpenCode and Pi at them. The models are listed in [`llm/models.yaml`](installer/config/llm/models.yaml), and nothing is downloaded until you ask. On a new Mac, once the installer has finished:
 
 ```sh
 shawn llm setup                    # checks the Mac, then asks before installing mlx-lm, LM Studio, OpenCode or Pi
 shawn llm list                     # each model's size, whether it is downloaded, and whether it fits
 shawn llm pull deepseek-qwen-4b    # 3 GB from Hugging Face
 shawn llm serve deepseek-qwen-4b   # starts mlx_lm.server on port 8080 and waits for a reply
+shawn llm use deepseek-qwen-4b     # makes it OpenCode's and Pi's default model, as local/deepseek-qwen-4b
 shawn llm status                   # what is running, on which port, with how much memory
 shawn llm stop
 ```
 
 `serve` gives a model the context length from the registry, 131,072 tokens by default, and lowers it when the model was made for less or the memory cannot hold it. It refuses to load a model that another backend already has in memory, because two copies take twice the memory.
+
+`use` adds the model to `~/.config/opencode/opencode.jsonc` and Pi's `~/.pi/agent/models.json` and `settings.json`, under the provider `local`, and changes nothing else in them, comments included. It backs each file up to `~/.shawn/backups` first. `shawn llm use <alias> --dry-run` prints the changes as a diff.
 
 The installer app can download models too. Its LOCAL MODELS… screen lists what Hugging Face's mlx-community has, with each model's size and whether it fits this Mac. None is checked to begin with, and the checked ones download at the end of the run. `shawn llm pull mlx-community/<name>` downloads one that is not in the registry. A model added either way goes in `~/.config/shawn/llm.yaml`, which stays on that Mac, and so does a change for one Mac, such as a shorter context on a Mac mini. The [manual](installer/README.md#local-models) has the details.
 
