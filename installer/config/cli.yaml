@@ -346,7 +346,7 @@ commands:
           "Xcode DerivedData") find "${paths[$i]}" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || status=1 ;;
           "npm cache") npm cache clean --force || status=1 ;;
           "pnpm store") pnpm store prune || status=1 ;;
-          "uv cache") uv cache clean || status=1 ;;
+          "uv cache") uv cache clean --force || status=1 ;;
         esac
       done
       exit $status
