@@ -54,6 +54,14 @@ protocol ProcessLaunching: Sendable {
     func capture(_ request: ProcessRequest) async -> ProcessResult
     /// Runs attached to this terminal (inherits stdin/stdout/stderr) and returns the exit status.
     func interactive(_ request: ProcessRequest) async -> Int32
+    /// Starts a program that keeps running after `shawn` has ended: a session of its own, stdin from `/dev/null`,
+    /// output written to `log` (which starts empty). Returns its process ID.
+    func start(_ request: ProcessRequest, log: URL) -> Result<Int32, LaunchFailure>
+}
+
+struct LaunchFailure: Error, Equatable, CustomStringConvertible {
+    let message: String
+    var description: String { message }
 }
 
 /// The `exec` half of fork/exec: replaces the running process.
@@ -127,6 +135,46 @@ struct SystemProcessLauncher: ProcessLaunching {
                 continuation.resume(returning: Self.spawnAttached(request))
             }
         }
+    }
+
+    func start(_ request: ProcessRequest, log: URL) -> Result<Int32, LaunchFailure> {
+        do {
+            try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            return .failure(LaunchFailure(message: "could not make \(log.deletingLastPathComponent().path): \(error.localizedDescription)"))
+        }
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, log.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        posix_spawn_file_actions_adddup2(&fileActions, STDOUT_FILENO, STDERR_FILENO)
+        if let directory = request.currentDirectory?.path { posix_spawn_file_actions_addchdir(&fileActions, directory) }
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        var all = sigset_t()
+        sigfillset(&all)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        var none = sigset_t()
+        sigemptyset(&none)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        // A session of its own has no terminal, so closing this one does not end the program.
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT))
+
+        var argv: [UnsafeMutablePointer<CChar>?] = ([request.executable] + request.arguments).map { strdup($0) }
+        argv.append(nil)
+        var envp: [UnsafeMutablePointer<CChar>?] = request.environment.map { strdup("\($0.key)=\($0.value)") }
+        envp.append(nil)
+        defer {
+            for pointer in argv { free(pointer) }
+            for pointer in envp { free(pointer) }
+        }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, request.executable, &fileActions, &attributes, argv, envp)
+        guard code == 0 else { return .failure(LaunchFailure(message: "could not start \(request.executable): \(String(cString: strerror(code)))")) }
+        return .success(pid)
     }
 
     /// posix_spawn with this process's stdio, then wait. While the child owns the terminal, Ctrl-C and

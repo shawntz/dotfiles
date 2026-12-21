@@ -239,28 +239,30 @@ final class ConfigEditorTests: XCTestCase {
         XCTAssertEqual(item["retries"]?.int, 3)
     }
 
-    /// The shipped 04-apps.yaml: casks (alphabetical), App Store apps, then direct downloads. Nothing in it is
-    /// optional.
+    /// The shipped 04-apps.yaml: casks (alphabetical), then the optional ones (exo), App Store apps, then direct
+    /// downloads.
     func testNewAppsGoInTheirPlaceInTheShippedAppsFile() throws {
         let apps = try shipped("04-apps.yaml")
 
         let (zed, zedResult) = try insert("cask", "zed", typed: [(key: "app", value: .string("Zed.app"))], into: apps)
         guard case .inserted(let zedLine) = zedResult else { return XCTFail("\(zedResult)") }
         XCTAssertEqual(lines(zed, from: zedLine - 2, count: 7),
-                       ["  - cask: wispr-flow", "    app: Wispr Flow.app", "  - cask: zed", "    app: Zed.app", "  - cask: zoom", "    app: zoom.us.app", ""],
-                       "in alphabetical order: after wispr-flow, before zoom")
-        XCTAssertTrue(lines(zed, from: zedLine + 5, count: 1)[0].hasPrefix("  # ── Mac App Store"), "still before the App Store group")
+                       ["  - cask: wispr-flow", "    app: Wispr Flow.app", "  - cask: zed", "    app: Zed.app", "  - cask: zoom", "    app: zoom.us.app", "  - cask: exo"],
+                       "in alphabetical order: after wispr-flow, before zoom, and before the optional apps")
+        XCTAssertTrue(lines(zed, from: zedLine + 9, count: 1)[0].hasPrefix("  # ── Mac App Store"), "still before the App Store group")
 
         let (notion, notionResult) = try insert("cask", "notion", typed: [(key: "app", value: .string("Notion.app"))], into: apps)
         guard case .inserted(let notionLine) = notionResult else { return XCTFail("\(notionResult)") }
         XCTAssertEqual(lines(notion, from: notionLine - 1, count: 4), ["    note: paid; needs your license", "  - cask: notion", "    app: Notion.app", "  - cask: ollama-app"],
                        "in alphabetical order: after middle, before ollama-app")
 
-        // "kitty" would sort between grok-bot and linear. It is optional and they are not, so it stays out of their run.
+        // "kitty" would sort between grok-bot and linear. It is optional and they are not, so it joins the optional run.
         let (optional, optionalResult) = try insert("cask", "kitty", typed: [(key: "optional", value: .bool(true))], into: apps)
         guard case .inserted(let optionalLine) = optionalResult else { return XCTFail("\(optionalResult)") }
-        XCTAssertEqual(lines(optional, from: optionalLine - 2, count: 5), ["  - cask: zoom", "    app: zoom.us.app", "  - cask: kitty", "    optional: true", ""],
-                       "with no optional apps to join, an optional app goes after the last app")
+        XCTAssertEqual(lines(optional, from: optionalLine - 2, count: 5),
+                       ["    optional: true", "    note: runs one model on several Macs; on first launch it offers a network service that needs the administrator password",
+                        "  - cask: kitty", "    optional: true", ""],
+                       "an optional app joins the optional apps after the last app, in alphabetical order: after exo")
 
         let (store, storeResult) = try insert("mas", "409183694", [("name", "Keynote")], into: apps)
         guard case .inserted(let storeLine) = storeResult else { return XCTFail("\(storeResult)") }

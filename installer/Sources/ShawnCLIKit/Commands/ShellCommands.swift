@@ -128,6 +128,8 @@ struct CompletionsCommand: BuiltinCommand {
             lines.append("        \(patterns))")
             if command.name == "help" {
                 lines.append("          _describe -t commands 'shawn command' commands")
+            } else if !command.nested.isEmpty {
+                lines += nestedCases(command.nested)
             } else {
                 var specs = command.options.map(optionSpec)
                 if !command.subcommands.isEmpty {
@@ -161,17 +163,58 @@ struct CompletionsCommand: BuiltinCommand {
             "  esac",
             "}",
             "",
+        ]
+        if builtins.contains(where: { $0.nested.contains(where: completesModels) }) {
+            lines += [
+                "# The aliases in the model registry, read when you press Tab so that new ones show up.",
+                "_shawn_models() {",
+                "  local -a models",
+                "  models=(${(f)\"$(_call_program models shawn --no-update llm list --names 2>/dev/null)\"})",
+                "  _describe -t models 'model' models",
+                "}",
+                "",
+            ]
+        }
+        lines += [
             "_shawn \"$@\"",
             "",
         ]
         return lines.joined(separator: "\n")
     }
 
+    /// `shawn llm <Tab>` and `shawn llm serve <Tab>`: the same as the top level, one word further on.
+    private static func nestedCases(_ commands: [any BuiltinCommand]) -> [String] {
+        func word(_ command: any BuiltinCommand) -> String { command.name.split(separator: " ").last.map(String.init) ?? command.name }
+        var lines = ["          local -a nested", "          nested=("]
+        lines += commands.map { "            \(quote(word($0) + ":" + $0.summary))" }
+        lines += [
+            "          )",
+            "          if (( CURRENT == 2 )); then",
+            "            _describe -t commands 'command' nested",
+            "            return",
+            "          fi",
+            "          shift words",
+            "          (( CURRENT-- ))",
+            "          case $words[1] in",
+        ]
+        for command in commands {
+            let specs = command.options.map(optionSpec) + [completesModels(command) ? "'1:model:_shawn_models'" : "'*: :'"]
+            lines.append("            \(word(command)))")
+            lines.append("              _arguments -s \\")
+            lines.append(specs.map { "                " + $0 }.joined(separator: " \\\n"))
+            lines.append("              ;;")
+        }
+        return lines + ["          esac"]
+    }
+
+    /// Commands that take a model say so in their usage.
+    private static func completesModels(_ command: any BuiltinCommand) -> Bool { command.usage.contains("alias") }
+
     static func optionSpec(_ option: OptionSpec) -> String {
         let help = option.help.replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
         let action: String
         if let value = option.value {
-            let completer = ["DIR", "PATH"].contains(value) ? "_files -/" : " "
+            let completer = option.choices.isEmpty ? (["DIR", "PATH"].contains(value) ? "_files -/" : " ") : "(\(option.choices.joined(separator: " ")))"
             action = ":\(value.lowercased()):\(completer)"
         } else {
             action = ""

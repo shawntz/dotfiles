@@ -116,6 +116,7 @@ struct RootView: View {
         case .configError: ConfigErrorView(model: model)
         case .welcome: WelcomeView(model: model)
         case .customize: CustomizeView(model: model)
+        case .models: ModelPickerView(model: model)
         case .running: RunningView(model: model)
         case .finished: FinishedView(model: model)
         }
@@ -160,7 +161,7 @@ private struct TopStrip: View {
     private var showsDryRun: Bool {
         switch model.phase {
         case .running, .finished: return model.runIsDryRun
-        case .welcome, .customize: return model.dryRun
+        case .welcome, .customize, .models: return model.dryRun
         case .loading, .configError: return false
         }
     }

@@ -1,0 +1,535 @@
+import Darwin
+import Foundation
+import ShawnCore
+import ShawnLLM
+import XCTest
+@testable import ShawnCLIKit
+
+// MARK: - Fakes
+
+/// Processes that exist only in the test. A signal ends one.
+final class FakeProcesses: ProcessInspecting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [ProcessEntry] = []
+    private var sizes: [Int32: Int64] = [:]
+    private var signals: [String] = []
+    var listening: Set<Int> = []
+
+    func add(_ pid: Int32, _ command: String, parent: Int32 = 1, memory: Int64? = nil) {
+        lock.withLock {
+            entries.append(ProcessEntry(pid: pid, parent: parent, command: command))
+            sizes[pid] = memory
+        }
+    }
+
+    var sent: [String] { lock.withLock { signals } }
+
+    func all() async -> [ProcessEntry] { lock.withLock { entries } }
+    func memory(of pid: Int32) -> Int64? { lock.withLock { sizes[pid] } }
+    func isRunning(_ pid: Int32) -> Bool { lock.withLock { entries.contains { $0.pid == pid } } }
+    func isListening(port: Int) -> Bool { lock.withLock { listening.contains(port) } }
+
+    func signal(_ pid: Int32, _ number: Int32) -> Bool {
+        lock.withLock {
+            signals.append("\(number == SIGTERM ? "TERM" : String(number)) \(pid)")
+            let found = entries.contains { $0.pid == pid }
+            entries.removeAll { $0.pid == pid }
+            return found
+        }
+    }
+}
+
+/// A local server that answers from a table: path to status and body. Missing paths get no answer at all.
+final class FakeLocalHTTP: LocalHTTP, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [String: (Int, String)] = [:]
+    private var log: [String] = []
+
+    func answer(_ path: String, status: Int = 200, _ body: String = "{}") {
+        lock.withLock { answers[path] = (status, body) }
+    }
+
+    var requests: [String] { lock.withLock { log } }
+
+    func send(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval) async -> (status: Int, body: Data)? {
+        let key = "\(url.port ?? 0)\(url.path)"
+        let answer: (Int, String)? = lock.withLock {
+            log.append("\(method) \(key)" + (body.map { " " + String(decoding: $0, as: UTF8.self) } ?? ""))
+            return answers[key]
+        }
+        return answer.map { ($0.0, Data($0.1.utf8)) }
+    }
+}
+
+struct FakeCatalog: ModelCatalog {
+    var sizes: [String: Int64] = [:]
+    var shapes: [String: ModelShape] = [:]
+    var support: MLXSupport?
+
+    func models(matching query: String) async throws -> [HubModel] { [] }
+    func size(of repository: String) async throws -> Int64 {
+        guard let size = sizes[repository] else { throw CatalogError("there is no \(repository) on Hugging Face") }
+        return size
+    }
+    func shape(of repository: String) async throws -> ModelShape? { shapes[repository] }
+    func supportedModels() async -> MLXSupport? { support }
+}
+
+// MARK: - Tests
+
+final class LLMTests: XCTestCase {
+    private static let gigabyte: Int64 = 1_000_000_000
+    /// 1 KiB of context per token, so 131,072 tokens take 134 MB.
+    private let shapeConfig = #"{"model_type":"qwen3","num_hidden_layers":1,"num_attention_heads":1,"num_key_value_heads":1,"head_dim":256,"max_position_embeddings":262144}"#
+    private let registry = """
+    defaults:
+      context: 131072
+      max_output: 8192
+    models:
+      small:
+        hf: mlx-community/Small-4bit
+        tags: [small]
+      studio:
+        backend: lmstudio
+        lmstudio: google/small
+        hf: mlx-community/Small-4bit
+      big:
+        hf: mlx-community/Big-4bit
+        notes: too big for a laptop
+      cluster:
+        backend: exo
+        hf: mlx-community/Huge
+        tags: [cluster-only]
+    """
+
+    private struct Setup {
+        let harness: Harness
+        let processes: FakeProcesses
+        let http: FakeLocalHTTP
+        var out: String { harness.out.plain }
+        var err: String { harness.err.plain }
+        var home: URL { harness.sandbox.home }
+        var calls: [String] { harness.launcher.requests.map(\.displayString) }
+
+        func file(_ path: String) -> String? { try? String(contentsOf: home.appendingPathComponent(path), encoding: .utf8) }
+
+        func served() -> [ServedModel] { LLMFiles(environment: harness.context.environment).loadServed() }
+
+        func run(_ arguments: [String]) async -> Int32 { await harness.run(["--no-update", "llm"] + arguments) }
+    }
+
+    private func makeSetup(gpuLimit: Int64 = 48 * gigabyte, catalog: FakeCatalog = FakeCatalog(), local: String? = nil, mlx: Bool = true) -> Setup {
+        let sandbox = Sandbox()
+        let root = makeConfig(in: sandbox.directory, steps: [:])
+        sandbox.directory.write("config/llm/models.yaml", registry)
+        if let local { sandbox.directory.write("home/.config/shawn/llm.yaml", local) }
+        if mlx { sandbox.shim("mlx_lm.server", "exit 0") }
+        let processes = FakeProcesses(), http = FakeLocalHTTP()
+        let machine = MachineProfile(chip: "Apple M3 Ultra", model: "Mac15,14", memoryBytes: 64 << 30, gpuLimitBytes: gpuLimit)
+        let harness = Harness(sandbox: sandbox, config: root) {
+            $0.processes = processes
+            $0.localHTTP = http
+            $0.modelCatalog = catalog
+            $0.machine = { machine }
+        }
+        return Setup(harness: harness, processes: processes, http: http)
+    }
+
+    /// Puts a model in the sandbox's Hugging Face cache the way `hf` leaves it.
+    private func download(_ repository: String, weights: Int, in setup: Setup, complete: Bool = true) {
+        let directory = setup.harness.sandbox.directory
+        let folder = "home/.cache/huggingface/hub/models--" + repository.replacingOccurrences(of: "/", with: "--")
+        directory.write("\(folder)/refs/main", "r1")
+        var files = ["config.json": shapeConfig, "model.safetensors.index.json": #"{"weight_map":{"a":"model.safetensors"}}"#]
+        if complete { files["model.safetensors"] = "" }
+        for (name, text) in files {
+            let blob = directory.write("home/.cache/huggingface/hub/blobs/\(repository.hashValue)-\(name)", text)
+            // A sparse file: as large as the weights, without writing them.
+            if name == "model.safetensors" { truncate(blob.path, off_t(weights)) }
+            let link = directory.url.appendingPathComponent("\(folder)/snapshots/r1/\(name)")
+            try! FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try! FileManager.default.createSymbolicLink(at: link, withDestinationURL: blob)
+        }
+    }
+
+    /// The server comes up when it is started: `ps` shows it, and it answers.
+    private func serverComesUp(_ setup: Setup, pid: Int32 = 4242, memory: Int64 = 3 * gigabyte, answers: Bool = true) {
+        setup.harness.launcher.startResult = .success(pid)
+        setup.harness.launcher.onStart = { [processes = setup.processes] request, _ in
+            processes.add(pid, "/opt/homebrew/Cellar/mlx-lm/0.32.2/libexec/bin/python \(request.executable) " + request.arguments.joined(separator: " "), memory: memory)
+        }
+        setup.http.answer("8080/health", "{\"status\": \"ok\"}")
+        if answers { setup.http.answer("8080/v1/chat/completions") }
+    }
+
+    private func studioIsOpen(_ setup: Setup, loaded: String = "[]", server: String = #"{"running":false,"port":1234}"#) {
+        setup.harness.sandbox.shim("lms", "exit 0")
+        setup.processes.add(500, "/Applications/LM Studio.app/Contents/MacOS/LM Studio")
+        setup.harness.launcher.respond("lms ls --json", stdout: #"[{"type":"llm","modelKey":"google/small","sizeBytes":5000000000,"maxContextLength":131072}]"#)
+        setup.harness.launcher.respond("lms ps --json", stdout: loaded)
+        setup.harness.launcher.respond("lms server status --json", stdout: server)
+    }
+
+    // MARK: list
+
+    func testListShowsWhatIsDownloadedAndWhatFits() async {
+        let setup = makeSetup(gpuLimit: 10 * Self.gigabyte, catalog: FakeCatalog(sizes: ["mlx-community/Small-4bit": 3200, "mlx-community/Big-4bit": 40 * Self.gigabyte,
+                                                                                     "mlx-community/Huge": 600 * Self.gigabyte]))
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        let code = await setup.run(["list"])
+        XCTAssertEqual(code, 0, setup.err)
+        // LM Studio is not open, so it has nothing, and a model with no config.json on disk keeps the registry's context.
+        XCTAssertEqual(setup.out, """
+        MODEL     BACKEND    SIZE      CONTEXT   DOWNLOADED   FIT               ABOUT
+        small     mlx        3 KB      131,072   yes          fits              small
+        studio    lmstudio   3 KB      131,072   no           fits
+        big       mlx        40.0 GB   131,072   no           too big           too big for a laptop
+        cluster   exo        600 GB    131,072   no           needs a cluster   cluster-only
+
+        This Mac: Apple M3 Ultra, 64 GB of memory, of which the GPU can use 10.0 GB
+
+        """)
+        XCTAssertEqual(setup.file(".shawn/llm/sizes.json"), "{\n  \"mlx-community/Big-4bit\" : 40000000000,\n  \"mlx-community/Huge\" : 600000000000,\n  \"mlx-community/Small-4bit\" : 3200\n}",
+                       "asked once, then remembered")
+    }
+
+    func testListNamesIsForCompletion() async {
+        let setup = makeSetup(local: "models:\n  mine:\n    hf: mlx-community/Mine-4bit\n")
+        let code = await setup.run(["list", "--names"])
+        XCTAssertEqual(code, 0)
+        XCTAssertEqual(setup.out, "small\nstudio\nbig\ncluster\nmine\n")
+    }
+
+    // MARK: serve
+
+    func testServeStartsTheServerAndWaitsForAReply() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        let code = await setup.run(["serve", "small"])
+        XCTAssertEqual(code, 0, setup.err)
+
+        let start = setup.harness.launcher.requests.last
+        XCTAssertEqual(start?.executable, setup.harness.sandbox.bin.appendingPathComponent("mlx_lm.server").path)
+        XCTAssertEqual(start?.arguments, ["--model", "mlx-community/Small-4bit", "--host", "127.0.0.1", "--port", "8080", "--max-tokens", "8192",
+                                          "--prompt-cache-bytes", "46597343636", "--allowed-origins", "http://127.0.0.1:8080"])
+        XCTAssertEqual(start?.environment["HF_HUB_OFFLINE"], "1", "a request for another model must not download it")
+        XCTAssertEqual(setup.http.requests.last, #"POST 8080/v1/chat/completions {"max_tokens":1,"messages":[{"content":"Hi","role":"user"}],"model":"default_model"}"#)
+        XCTAssertEqual(setup.out, """
+        loading small (3 KB) in mlx_lm.server…
+        ✓ small is ready on http://127.0.0.1:8080/v1
+          model "default_model" · 131,072 tokens of context · mlx_lm.server · PID 4242
+
+        """)
+        XCTAssertEqual(setup.served().map(\.alias), ["small"])
+        XCTAssertEqual(setup.served().first?.pid, 4242)
+        XCTAssertEqual(setup.served().first?.context, 131_072)
+    }
+
+    func testServingAgainChangesNothing() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        let starts = setup.harness.events.all.filter { $0.hasPrefix("start: ") }.count
+        let code = await setup.run(["serve", "small"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.harness.events.all.filter { $0.hasPrefix("start: ") }.count, starts)
+        XCTAssertTrue(setup.out.contains("· small was already running\n"), setup.out)
+    }
+
+    func testServeRefusesASecondCopyInAnotherBackend() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        setup.processes.add(77, "python /opt/homebrew/bin/mlx_lm.server --model mlx-community/Small-4bit --port 8080", memory: 3 * Self.gigabyte)
+        studioIsOpen(setup)
+        let code = await setup.run(["serve", "studio"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm serve: mlx_lm.server already has studio loaded and holds 3.0 GB. A second copy in LM Studio would take as much memory again. Stop the first one: shawn llm stop studio\n")
+        XCTAssertFalse(setup.calls.contains { $0.contains("lms load") })
+    }
+
+    func testServeNeedsTheModelOnDisk() async {
+        let setup = makeSetup()
+        var code = await setup.run(["serve", "small"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm serve: small is not downloaded. Get it with 'shawn llm pull small'\n")
+
+        let partial = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: partial, complete: false)
+        code = await partial.run(["serve", "small"])
+        XCTAssertEqual(partial.err, "✗ shawn llm serve: the download of small is not complete. Finish it with 'shawn llm pull small'\n")
+    }
+
+    func testServeLowersTheContextToFitAndRefusesWhatCannotFit() async {
+        // 1 KiB per token: 131,072 tokens take 134 MB, so with 1.2 GB for the GPU only 32,768 fit next to the weights.
+        let setup = makeSetup(gpuLimit: 1_200_000_000)
+        download("mlx-community/Small-4bit", weights: 150_000_000, in: setup)
+        var code = await setup.run(["serve", "small", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.err, "✦ context: 32,768 tokens instead of 131,072, to fit in memory (--ctx overrides this)\n")
+
+        let tight = makeSetup(gpuLimit: 1_100_000_000)
+        download("mlx-community/Small-4bit", weights: 150_000_000, in: tight)
+        code = await tight.run(["serve", "small"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(tight.err, "✗ shawn llm serve: small probably does not fit: it needs about 1.2 GB, the GPU can use 1.1 GB. --force starts it anyway\n")
+        XCTAssertTrue(tight.served().isEmpty)
+
+        let forced = makeSetup(gpuLimit: 1_100_000_000)
+        download("mlx-community/Small-4bit", weights: 150_000_000, in: forced)
+        code = await forced.run(["serve", "small", "--force", "--dry-run"])
+        XCTAssertEqual(code, 0, forced.err)
+        XCTAssertTrue(forced.err.hasPrefix("! small probably does not fit: it needs about 1.2 GB"), forced.err)
+    }
+
+    func testAnExplicitContextIsKeptUpToTheModelsMaximum() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        let code = await setup.run(["serve", "small", "--ctx", "1,000,000", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.err, "! small was made for 262,144 tokens of context, so it gets that instead of 1,000,000\n")
+        XCTAssertTrue(setup.out.contains("record small with 262,144 tokens of context"), setup.out)
+    }
+
+    func testADryRunStartsAndWritesNothing() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        let code = await setup.run(["serve", "small", "--port", "9090", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.out, """
+        [dry-run] would run mlx_lm.server --model mlx-community/Small-4bit --host 127.0.0.1 --port 9090 --max-tokens 8192 --prompt-cache-bytes 46597343636 --allowed-origins http://127.0.0.1:9090
+        [dry-run] would wait for a reply, then record small with 131,072 tokens of context in ~/.shawn/llm/state.json
+        [dry-run] would log to ~/.shawn/llm/logs/small.log
+
+        """)
+        XCTAssertFalse(setup.harness.events.all.contains { $0.hasPrefix("start: ") })
+        XCTAssertNil(setup.file(".shawn/llm/state.json"))
+    }
+
+    func testAServerThatEndsWhileLoadingIsReportedWithItsLog() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        setup.harness.launcher.startResult = .success(4242)
+        setup.harness.launcher.onStart = { _, log in
+            try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data("Loading\nValueError: Model type qwen9 not supported.\n".utf8).write(to: log)
+        }
+        let code = await setup.run(["serve", "small"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, """
+        ✗ shawn llm serve: small did not start: the server ended before it was ready
+          Loading
+          ValueError: Model type qwen9 not supported.
+        the whole log: ~/.shawn/llm/logs/small.log
+
+        """)
+        XCTAssertTrue(setup.served().isEmpty, "nothing is left in the state file")
+    }
+
+    func testServeRefusesAPortSomethingElseUses() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        setup.processes.listening = [8080]
+        let code = await setup.run(["serve", "small"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm serve: another program is using port 8080. Pick another one with --port\n")
+    }
+
+    func testServeChecksItsArguments() async {
+        let setup = makeSetup()
+        var code = await setup.run(["serve", "smal"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm serve: there is no model called 'smal'. Did you mean 'small'? ('shawn llm list' shows them all)\n")
+        code = await setup.run(["serve", "small", "--ctx", "lots"])
+        XCTAssertEqual(code, ExitCode.usage)
+        code = await setup.run(["serve", "cluster"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm serve: cluster needs a cluster, and shawn cannot start one yet\n"), setup.err)
+        code = await setup.run(["serve", "small", "--backend", "lmstudio"])
+        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm serve: small has no name for LM Studio. Add lmstudio: <its key from 'lms ls'> to its entry\n"), setup.err)
+    }
+
+    func testLMStudioLoadsWithAnExplicitContextAndItsServerOn() async {
+        let setup = makeSetup()
+        studioIsOpen(setup, loaded: #"[{"type":"llm","modelKey":"google/small","identifier":"google/small","contextLength":4096,"status":"idle"}]"#)
+        setup.http.answer("1234/v1/chat/completions")
+        let code = await setup.run(["serve", "studio", "--ctx", "32768"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.calls.filter { !$0.hasSuffix("--json") }, [
+            "lms server start --port 1234",
+            "lms unload google/small",
+            "lms load google/small --context-length 32768 --identifier studio -y",
+        ])
+        XCTAssertEqual(setup.err, "✦ studio is loaded with 4,096 tokens of context, so LM Studio loads it again\n")
+        XCTAssertEqual(setup.served().first?.apiModel, "studio")
+        XCTAssertEqual(setup.served().first?.startedServer, true)
+    }
+
+    func testLMStudioIsNotReloadedWhileItAnswersSomebody() async {
+        let setup = makeSetup()
+        studioIsOpen(setup, loaded: #"[{"type":"llm","modelKey":"google/small","identifier":"google/small","contextLength":4096,"status":"generating"}]"#,
+                     server: #"{"running":true,"port":1234}"#)
+        let code = await setup.run(["serve", "studio", "--ctx", "32768"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm serve: LM Studio is answering a request with studio right now, and changing its context length means loading it again. Try once it is done\n")
+        XCTAssertFalse(setup.calls.contains { $0.contains(" unload ") })
+    }
+
+    // MARK: stop and status
+
+    func testStopEndsWhatShawnStartedAndLeavesTheRest() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        studioIsOpen(setup, loaded: #"[{"type":"llm","modelKey":"google/other","identifier":"google/other","contextLength":8192,"status":"idle"}]"#)
+
+        var code = await setup.run(["stop", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.hasSuffix("[dry-run] would end PID 4242 (small on port 8080), which frees 3.0 GB\n"), setup.out)
+        XCTAssertTrue(setup.processes.sent.isEmpty)
+
+        code = await setup.run(["stop"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.processes.sent, ["TERM 4242"])
+        XCTAssertTrue(setup.out.hasSuffix("✓ stopped small (mlx_lm.server), which frees 3.0 GB\n"), setup.out)
+        XCTAssertTrue(setup.served().isEmpty)
+        XCTAssertFalse(setup.calls.contains { $0.contains(" unload") }, "the model shawn did not load stays")
+
+        code = await setup.run(["stop"])
+        XCTAssertEqual(code, ExitCode.usage)
+        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm stop: shawn did not start what is running (google/other). To stop it anyway, name it\n"), setup.err)
+    }
+
+    func testStoppingTheLastLMStudioModelTurnsItsServerOffWhenShawnTurnedItOn() async {
+        let setup = makeSetup()
+        studioIsOpen(setup)
+        setup.http.answer("1234/v1/chat/completions")
+        _ = await setup.run(["serve", "studio"])
+        studioIsOpen(setup, loaded: #"[{"type":"llm","modelKey":"google/small","identifier":"studio","contextLength":131072,"status":"idle"}]"#,
+                     server: #"{"running":true,"port":1234}"#)
+        let calls = setup.calls.count
+        let code = await setup.run(["stop", "--all"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.calls.dropFirst(calls).filter { !$0.hasSuffix("--json") }, ["lms unload studio", "lms server stop"])
+        XCTAssertTrue(setup.out.hasSuffix("✓ stopped studio (LM Studio)\n✓ turned LM Studio's server off\n"), setup.out)
+    }
+
+    func testStoppingLeavesLMStudiosServerOnWhenItWasOnBefore() async {
+        let setup = makeSetup()
+        studioIsOpen(setup, server: #"{"running":true,"port":1234}"#)
+        setup.http.answer("1234/v1/chat/completions")
+        _ = await setup.run(["serve", "studio"])
+        XCTAssertEqual(setup.served().first?.startedServer, false)
+        studioIsOpen(setup, loaded: #"[{"type":"llm","modelKey":"google/small","identifier":"studio","contextLength":131072,"status":"idle"}]"#,
+                     server: #"{"running":true,"port":1234}"#)
+        let calls = setup.calls.count
+        let code = await setup.run(["stop", "studio"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.calls.dropFirst(calls).filter { !$0.hasSuffix("--json") }, ["lms unload studio"])
+    }
+
+    func testStatusShowsEachModelItsPortAndMemory() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        let before = setup.out.count
+        let code = await setup.run(["status"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(String(setup.out.dropFirst(before)), """
+        MODEL   BACKEND         PORT   CONTEXT   MEMORY   STARTED
+        small   mlx_lm.server   8080   131,072   3.0 GB   0s ago
+
+        small: http://127.0.0.1:8080/v1, model "default_model"
+        3.0 GB of the 48.0 GB the GPU can use
+
+        """)
+    }
+
+    func testNothingRunning() async {
+        let setup = makeSetup()
+        var code = await setup.run(["status"])
+        XCTAssertEqual(code, 0)
+        XCTAssertEqual(setup.out, "No local model is running. Start one with 'shawn llm serve <alias>'.\n")
+        code = await setup.run(["stop", "--all"])
+        XCTAssertEqual(code, 0)
+        XCTAssertTrue(setup.out.hasSuffix("· nothing to stop\n"), setup.out)
+    }
+
+    // MARK: pull
+
+    func testPullingANewRepositoryAddsItToThisMacsFile() async {
+        let setup = makeSetup(catalog: FakeCatalog(sizes: ["mlx-community/Qwen3-8B-4bit": 4 * Self.gigabyte],
+                                                   shapes: ["mlx-community/Qwen3-8B-4bit": ModelShape(modelType: "qwen3")],
+                                                   support: MLXSupport(types: ["qwen3"])))
+        let code = await setup.run(["pull", "mlx-community/Qwen3-8B-4bit", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.contains("== [1/1] Download qwen3-8b-4bit =="), setup.out)
+        XCTAssertTrue(setup.out.contains("[dry-run] $ hf download mlx-community/Qwen3-8B-4bit"), setup.out)
+        XCTAssertTrue(setup.out.contains("[dry-run] write ~/.config/shawn/llm.yaml"), setup.out)
+        XCTAssertNil(setup.file(".config/shawn/llm.yaml"))
+    }
+
+    func testPullRefusesAModelMLXCannotRun() async {
+        let setup = makeSetup(catalog: FakeCatalog(sizes: ["mlx-community/New-4bit": Self.gigabyte],
+                                                   shapes: ["mlx-community/New-4bit": ModelShape(modelType: "qwen9")],
+                                                   support: MLXSupport(types: ["qwen3"])))
+        let code = await setup.run(["pull", "mlx-community/New-4bit"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm pull: mlx-lm cannot run new-4bit (its type is qwen9), so nothing was downloaded. A newer mlx-lm might: brew upgrade mlx-lm\n")
+    }
+
+    func testPullWithLMStudioUsesTheFullAddress() async {
+        let setup = makeSetup()
+        studioIsOpen(setup)
+        let code = await setup.run(["pull", "studio", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.out, "[dry-run] would run lms get https://huggingface.co/mlx-community/Small-4bit --mlx -y\n")
+    }
+
+    // MARK: setup and doctor
+
+    func testSetupAsksBeforeInstallingAndNeedsATerminalToAsk() async {
+        let setup = makeSetup(mlx: false)
+        let code = await setup.run(["setup"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm setup: not installing mlx-lm, LM Studio, OpenCode, Node.js, Pi without asking. Run it in a terminal, or add --yes\n"), setup.err)
+        XCTAssertFalse(setup.calls.contains { $0.contains("brew") || $0.contains("npm") })
+    }
+
+    func testThunderboltSpeedComesFromTheFastestPort() {
+        let json = #"{"SPThunderboltDataType":[{"receptacle_1_tag":{"current_speed_key":"Up to 40 Gb/s"}},{"receptacle_1_tag":{"current_speed_key":"Up to 120 Gb/s"}}]}"#
+        XCTAssertEqual(LLMHardware.thunderboltSpeed(json), 120)
+        XCTAssertNil(LLMHardware.thunderboltSpeed("{}"))
+    }
+
+    func testRecognizesRunningServers() {
+        XCTAssertEqual(MLXServer.arguments(of: "/opt/homebrew/Cellar/mlx-lm/0.32.2_2/libexec/bin/python /opt/homebrew/bin/mlx_lm.server --model a/b --port 8081"),
+                       ["--model", "a/b", "--port", "8081"])
+        XCTAssertEqual(MLXServer.arguments(of: "python3 -m mlx_lm server --model a/b"), ["--model", "a/b"])
+        XCTAssertEqual(MLXServer.arguments(of: "python3 -m mlx_lm.server --model=a/b").flatMap { MLXServer.value("--model", in: $0) }, "a/b")
+        XCTAssertNil(MLXServer.arguments(of: "vim mlx_notes.txt"))
+        XCTAssertEqual(SystemProcesses.parse("  123     1 /usr/bin/python3 -m mlx_lm.server\n  9 1 x\nbad line\n"),
+                       [ProcessEntry(pid: 123, parent: 1, command: "/usr/bin/python3 -m mlx_lm.server"), ProcessEntry(pid: 9, parent: 1, command: "x")])
+    }
+
+    func testThePromptCacheLeavesRoomForThreeContexts() {
+        XCTAssertEqual(ServeRun.promptCacheBytes(gpuLimit: 48 * Self.gigabyte, used: 0, weights: 20 * Self.gigabyte, context: 4 * Self.gigabyte), 15 * Self.gigabyte)
+        XCTAssertEqual(ServeRun.promptCacheBytes(gpuLimit: 19 * Self.gigabyte, used: 9 * Self.gigabyte, weights: 3 * Self.gigabyte, context: 4 * Self.gigabyte), Self.gigabyte,
+                       "never under 1 GB")
+    }
+
+    func testCompletionsOfferTheModelCommandsAndAliases() async {
+        let setup = makeSetup()
+        let code = await setup.harness.run(["--no-update", "completions", "zsh"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.contains("            serve)\n              _arguments -s \\\n"), setup.out)
+        XCTAssertTrue(setup.out.contains("'1:model:_shawn_models'"))
+        XCTAssertTrue(setup.out.contains("'--backend[mlx or lmstudio, instead of the registry'\\''s choice]:name:(mlx lmstudio)'"), setup.out)
+        XCTAssertTrue(setup.out.contains("'llm:Set up, download and serve local models'"))
+        XCTAssertTrue(setup.out.contains("shawn --no-update llm list --names"))
+    }
+}

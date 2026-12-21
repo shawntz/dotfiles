@@ -27,6 +27,12 @@ enum SnapshotScript {
             break
         case .customize:
             model.showCustomize()
+        case .models:
+            model.showModels()
+            model.showModels(SimulationCatalog.models, support: SimulationCatalog.support)
+            for repository in ["mlx-community/Qwen3.8-27B-4bit", "mlx-community/gpt-oss-20b-MXFP4-Q8"] {
+                if let found = SimulationCatalog.models.first(where: { $0.id == repository }) { model.setPicked(found, true) }
+            }
         case .running:
             playRunning(model)
         case .ask, .askAgain:

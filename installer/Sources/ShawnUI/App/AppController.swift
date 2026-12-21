@@ -1,5 +1,6 @@
 import AppKit
 import ShawnCore
+import ShawnLLM
 import SwiftUI
 
 /// The application delegate: one window, standard menus, and a confirmation before quitting mid-run.
@@ -57,11 +58,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return model
         }
         let environment = try AppEnvironment.make(options: options)
-        return InstallerModel(registry: registry, environment: environment,
-                              resolveOptions: AppEnvironment.resolveOptions(options: options),
-                              settings: InstallerModel.Settings(options: options, mode: .live), dryRun: options.startsInDryRun,
-                              desktop: .live, keepAwake: .live,
-                              quipSeed: Int.random(in: 0..<10_000))
+        let model = InstallerModel(registry: registry, environment: environment,
+                                   resolveOptions: AppEnvironment.resolveOptions(options: options),
+                                   settings: InstallerModel.Settings(options: options, mode: .live), dryRun: options.startsInDryRun,
+                                   desktop: .live, keepAwake: .live,
+                                   quipSeed: Int.random(in: 0..<10_000))
+        model.modelCatalog = HuggingFaceCatalog(environment: environment)
+        model.machine = MachineProfile.current()
+        return model
     }
 
     /// In the simulation, clipboard and browser actions are described in the log instead of performed.

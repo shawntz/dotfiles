@@ -130,6 +130,12 @@ struct WelcomeView: View {
                     .buttonStyle(.terminal(.secondary))
                     .keyboardShortcut("k", modifiers: .command)
                     .help("Choose individual items (⌘K)")
+                if model.offersModels {
+                    Button(model.pickedModels.isEmpty ? "Local models…" : "Local models (\(model.pickedModels.count))…") { model.showModels() }
+                        .buttonStyle(.terminal(.secondary))
+                        .keyboardShortcut("l", modifiers: .command)
+                        .help("Pick models from Hugging Face to download (⌘L)")
+                }
                 StartControls(model: model)
             }
         }

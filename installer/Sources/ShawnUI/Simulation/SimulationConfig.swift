@@ -12,6 +12,7 @@ enum SimulationConfig {
             "installer.yaml": installer,
             "fun/header.txt": header,
             "fun/quotes.yaml": quotes,
+            "llm/models.yaml": models,
         ]
         for (name, body) in steps { files["steps/\(name)"] = body }
         for sprite in sprites { files["fun/sprites/\(sprite.id).yaml"] = sprite.yaml }
@@ -31,6 +32,13 @@ enum SimulationConfig {
     tagline: one Mac, zero lumps
     vars:
       full_name: Simulated Person
+    """
+
+    /// Its presence offers the Local models screen. The simulation runs dry, so a checked model is never downloaded.
+    static let models = """
+    models:
+      qwen-27b:
+        hf: mlx-community/Qwen3.8-27B-4bit
     """
 
     // MARK: Steps

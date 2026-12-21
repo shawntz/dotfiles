@@ -458,6 +458,7 @@ The installer puts `shawn` in `~/.local/bin`. Run `shawn` on its own for the ful
 | `shawn update [--check] [--rebuild]` | Runs the update check [described below](#how-shawn-updates-itself) now, explaining each step, whatever `self_update.mode` says. `--check` only reports, takes no lock, writes nothing and fetches no commits. Without a checkout it reads the newest release's `shawn-cli.json`, a few hundred bytes, to learn which macOS that release needs. With one, it can tell that your local commits and the remote's new commits have diverged only once an earlier run has fetched those new commits. `--rebuild` rebuilds `shawn` from the checkout even when the record says it is current. Exits 0 when everything is current afterward, or with `--check` when the update could go ahead. Exits 69 when GitHub cannot be reached, and 1 otherwise. |
 | `shawn upgrade [name …] [--list]` | Runs the upgrades listed under `upgrade:` in `cli.yaml` (Homebrew, App Store apps, Claude Code, Codex, Grok, skills and more) and reports each one. Name entries to run only those; `--list` shows them. |
 | `shawn config [path\|show\|validate [DIR]\|kinds\|answers\|edit\|brewfile]` | Where the config is, the plan, a check that lists every problem, the item kinds, the questions with the answers saved on this Mac, the config in `$EDITOR`, or a Brewfile made from the config. `answers` only reads: it shows each question, its answer or "not answered yet", and where the answers file is. It also says when `shawn install` does not ask a question, because nothing it runs by default uses it. |
+| `shawn llm <command>` | Local models: `setup`, `doctor`, `list`, `pull`, `serve`, `stop` and `status`. [Local models](#local-models) explains them. |
 | `shawn statusline` | The Claude Code status line: model, folder, git branch, context meter, cost and a quip. Reads Claude's JSON on stdin and never fails. |
 | `shawn lsp`, `shawn quote`, `shawn party`, `shawn banner` | LSP with a quip, a random quote, every sprite at once with a line from LSP and her name under it, the ASCII header. |
 | `shawn projects [--paths]`, `shawn clone <repo> [directory]`, `shawn new <name> [--github] [--public]` | Repos in `~/Developer` with branch and state; clone into `~/Developer`; start a new project there (git, README, .gitignore; `--github` also creates the repo with `gh`, private unless `--public`). |
@@ -467,6 +468,55 @@ The installer puts `shawn` in `~/.local/bin`. Run `shawn` on its own for the ful
 Options that go before the command are `--config DIR` (use this config), `--no-update` (skip this call's self-update and tool update), `--no-color` (or `NO_COLOR=1`) and `--version` (`-v`).
 
 The YAML commands in `cli.yaml` are `claude`, `codex` and `grok`, then `ports`, `killport`, `ip`, `keys`, `clean`, `brewfile`, `serve`, `path`, `whatsup`, `today` and `awake`. `shawn claude`, `shawn codex` and `shawn grok` update their tool first, then start it with this repo's settings for that session only. `shawn` waits for the update at most `update_timeout` seconds (45 unless the command sets its own), and a slow or failing update never stops the launch. Ctrl-C during the update stops it and launches nothing. `--no-update` before or right after the command name (`shawn --no-update claude` or `shawn claude --no-update`) skips both the tool's update and `shawn`'s own update. `SHAWN_NO_UPDATE=1` does the same, and `SHAWN_NO_SELF_UPDATE=1` skips only `shawn`'s own update.
+
+## Local models
+
+`shawn llm` serves open models with `mlx_lm.server` (from Homebrew's mlx-lm) or LM Studio, and keeps track of what runs where.
+
+### The registry
+
+`config/llm/models.yaml` lists the models by alias. Only the alias is required, plus a way to find the model:
+
+```yaml
+defaults:
+  context: 131072      # tokens of context to ask for
+  max_output: 16384    # the longest reply, in tokens
+
+models:
+  deepseek-qwen-4b:
+    hf: mlx-community/DeepSeek-V4-Pro-Qwen3.5-4B-4bit
+    tags: [small]
+  gemma-e4b:
+    backend: lmstudio            # mlx unless it says otherwise
+    lmstudio: google/gemma-4-e4b # the key 'lms ls' shows
+    hf: lmstudio-community/gemma-4-E4B-it-MLX-4bit
+    context: 32768
+    notes: free text that 'shawn llm list' shows
+```
+
+`backend` is `mlx`, `lmstudio` or `exo`. A model tagged `cluster-only` is one that needs several Macs, and `list` says so instead of "too big". `~/.config/shawn/llm.yaml` has the same layout. Its entries add models, or change fields of the repository's models, on that Mac only. Git never sees it. The installer's Local models screen and `shawn llm pull <owner/name>` add the models they download to it. A released installer never reads `llm/`, so the registry can change without a release.
+
+### The commands
+
+| command | what it does |
+|---|---|
+| `shawn llm setup [--exo] [--yes] [--dry-run]` | Prints this Mac's chip, memory, macOS, Thunderbolt speed and RDMA state, and which programs are installed. Then it asks before it installs the missing ones with the installer's engine. exo, which only clusters need, comes with `--exo`. It downloads no models. |
+| `shawn llm doctor` | The same report plus the registry's mistakes and what is running, without changing anything. Exits 1 when something is missing or a model is loaded twice. |
+| `shawn llm list [--names]` | Every model with its size, the context `serve` would use with nothing else loaded, whether it is downloaded and whether it fits. It asks Hugging Face once for the size of a model that is not downloaded and keeps the answer in `~/.shawn/llm/sizes.json`. `--names` prints only the aliases, for completion. |
+| `shawn llm pull <alias\|owner/name> [--backend mlx\|lmstudio] [--dry-run]` | Downloads with `hf`, which comes with mlx-lm, into Hugging Face's cache, or with `lms get` for LM Studio. It refuses a model whose type the installed mlx-lm cannot run, and warns about one that cannot fit. A download that was cut short picks up where it stopped. |
+| `shawn llm serve <alias> [--backend mlx\|lmstudio] [--ctx N] [--port N] [--force] [--dry-run]` | Starts the model and waits for a one-token reply, because mlx_lm.server answers its health check before the model is loaded. It refuses a model that another backend already has loaded, a port another program uses, and a model that would not fit even with a short context (`--force` starts it anyway). Serving a model that is already running changes nothing. |
+| `shawn llm stop [alias] [--all] [--dry-run]` | Without an alias it stops the one model `serve` started, and `--all` stops every one. Neither touches a model you loaded yourself, which stops only when you name it. LM Studio's server goes off again when `serve` turned it on. |
+| `shawn llm status` | Each model in memory, its backend, port, context and memory, and the address agents should use. |
+
+### Context and memory
+
+The estimate is the weights, plus the keys and values of a full context as the model's `config.json` describes them, plus 1 GB. The GPU's share of the memory is macOS's `iogpu.wired_limit_mb` when it is set, and otherwise what Metal reports, about three quarters of the RAM. `serve` asks for the registry's context and halves it until the estimate fits next to what other models hold, down to 8,192 tokens. An explicit `--ctx` is used as given, with a warning when it probably does not fit.
+
+LM Studio loads the model with that context, `lms load <key> --context-length N --identifier <alias>`. A model it already has with another context is unloaded first, and one that is answering a request is left alone. `mlx_lm.server` has no context setting: a model takes what its prompt needs. For it the number is what `status` reports and what agents are told. `serve` passes `--prompt-cache-bytes` so that the finished conversations it keeps cannot fill the memory, and it starts the server with `HF_HUB_OFFLINE=1`, so a request that names another model fails instead of downloading it.
+
+### Files
+
+`~/.shawn/llm/state.json` records what `serve` started: alias, backend, port, PID and context. `status` and `stop` look at the running processes and at LM Studio first and use the file only for details, so a crashed server or a model loaded by hand is never missed. Server output goes to `~/.shawn/llm/logs/<alias>.log`.
 
 ## How changes reach your other Macs
 
@@ -695,6 +745,7 @@ Sources/
   ActionsWebApp/    webapp and its icon pipeline
   WebAppShell/      the browser inside each web app
   ShawnFun/         quotes, voices, sprites, speech bubbles, the header
+  ShawnLLM/         the model registry, memory estimates, Hugging Face's list and cache, model downloads
   ShawnSync/        finding the config and fetching it from GitHub
   ShawnKit/         registers every item kind
   ShawnUI/          the installer window; ShawnsDotfiles/ starts it
@@ -724,7 +775,7 @@ The installer app takes these flags, for example `swift run ShawnsDotfiles --dry
 | `--no-remote` | Does not fetch config from GitHub. |
 | `--config-ref REF` | Fetches config from this branch, tag or commit. |
 | `--simulate` | A built-in simulation config that goes through every screen. |
-| `--snapshot PATH` | Renders the window to a PNG and quits, without showing a window. Add `--snapshot-state` (`loading`, `welcome`, `customize`, `running`, `ask`, `ask-again`, `password`, `password-again`, `question`, `attention`, `finished`, `failed`, `stopped`, `dry-run-finished`, `config-error`), `--snapshot-size WxH` (each side 320 to 4000; default 1100x760), `--snapshot-scale 1\|2\|3` (default 2) and `--snapshot-contrast standard\|high`. `--snapshot-progress F` shows a run `F` of the way through (0 to 1), with no failures, and `--snapshot-at-kind K` shows it as the first item of kind `K` starts. Both work with the screens built on the running screen: `running`, `question` and `attention`. Use it to check the design without screen recording. |
+| `--snapshot PATH` | Renders the window to a PNG and quits, without showing a window. Add `--snapshot-state` (`loading`, `welcome`, `customize`, `models`, `running`, `ask`, `ask-again`, `password`, `password-again`, `question`, `attention`, `finished`, `failed`, `stopped`, `dry-run-finished`, `config-error`), `--snapshot-size WxH` (each side 320 to 4000; default 1100x760), `--snapshot-scale 1\|2\|3` (default 2) and `--snapshot-contrast standard\|high`. `--snapshot-progress F` shows a run `F` of the way through (0 to 1), with no failures, and `--snapshot-at-kind K` shows it as the first item of kind `K` starts. Both work with the screens built on the running screen: `running`, `question` and `attention`. Use it to check the design without screen recording. |
 | `--disk-image-art PATH` | Draws the picture behind the disk image's Finder window to a PNG and quits, without showing a window. `--snapshot-scale` sets its pixels per point. `make dmg-art` uses it. |
 | `-h`, `--help` | Lists these flags. |
 
