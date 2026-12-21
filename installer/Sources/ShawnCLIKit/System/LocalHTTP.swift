@@ -1,6 +1,6 @@
 import Foundation
 
-/// Requests to a server on this Mac. Tests substitute a fake.
+/// Requests to a server on this Mac, or on another Mac on the tailnet. Tests substitute a fake.
 protocol LocalHTTP: Sendable {
     /// The status and body, or nil when nothing answered within `timeout`.
     func send(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval) async -> (status: Int, body: Data)?
@@ -33,7 +33,7 @@ struct SystemLocalHTTP: LocalHTTP {
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        // A proxy set for the network has no business between this Mac and itself.
+        // A proxy set for the network has no business between this Mac and itself, or the Macs on the tailnet.
         configuration.connectionProxyDictionary = [:]
         // The first answer waits for the model to load, which can take minutes.
         configuration.timeoutIntervalForResource = 24 * 3600

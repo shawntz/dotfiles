@@ -7,17 +7,21 @@ struct LLMServeCommand: BuiltinCommand {
     let name = "llm serve"
     let section = BuiltinSection.models
     let summary = "Start a model and wait until it answers"
-    let usage = "<alias> [--backend mlx|lmstudio] [--ctx N] [--port N] [--force] [--dry-run]"
+    let usage = "<alias> [--backend mlx|lmstudio] [--ctx N] [--port N] [--local] [--force] [--dry-run]"
     let details: String? = """
     Loads the model with the registry's context length, lowered to the model's own maximum and to what fits in this \
     Mac's memory, then waits for a one-token reply. It refuses when another backend already has the same model loaded, \
     because the second copy takes as much memory again. LM Studio gets the context length when it loads the model. \
-    mlx_lm.server has no such setting, so for it the number is what 'shawn llm' reports and gives to other tools.
+    mlx_lm.server has no such setting, so for it the number is what 'shawn llm' reports and gives to other tools. \
+    When this Mac is on Tailscale, the other Macs on the tailnet can use the model too, at \
+    http://<this Mac's tailnet name>/llm/<alias>/v1, and 'shawn llm use <alias>' on one of them points its agents \
+    there. The model's server has no password, so every device on the tailnet can use it. --local keeps it to this Mac.
     """
     let options = [
         OptionSpec("backend", value: "NAME", choices: ["mlx", "lmstudio"], "mlx or lmstudio, instead of the registry's choice"),
         OptionSpec("ctx", value: "N", "Context length in tokens, instead of the registry's"),
         OptionSpec("port", value: "N", "Port to use (8080 for mlx, 1234 for LM Studio)"),
+        OptionSpec("local", "Do not share it on the tailnet, and stop sharing it if it was"),
         OptionSpec("force", "Start it even when it probably does not fit in memory"),
         OptionSpec("dry-run", short: "n", "Show what would happen; start nothing"),
     ]
@@ -64,7 +68,7 @@ struct LLMServeCommand: BuiltinCommand {
         }
 
         let run = ServeRun(runtime: runtime, entry: entry, backend: backend, wantedContext: numbers["ctx"],
-                           port: numbers["port"], force: parsed.has("force"), dryRun: parsed.has("dry-run"))
+                           port: numbers["port"], local: parsed.has("local"), force: parsed.has("force"), dryRun: parsed.has("dry-run"))
         return await run.start()
     }
 }
@@ -76,6 +80,7 @@ struct ServeRun {
     let backend: ModelBackend
     let wantedContext: Int?
     let port: Int?
+    let local: Bool
     let force: Bool
     let dryRun: Bool
 
@@ -160,7 +165,7 @@ struct ServeRun {
         guard let tokens = chooseContext(model, maxContext: model.shape?.maxContext, used: used, isRunning: current != nil) else { return ExitCode.failure }
         if let current {
             // The server has no context setting, so only the record can be out of date.
-            return alreadyServing(current, tokens: tokens)
+            return await alreadyServing(current, tokens: tokens)
         }
 
         let port = port ?? ModelBackend.mlx.defaultPort
@@ -186,7 +191,9 @@ struct ServeRun {
         let log = runtime.files.log(entry.alias)
         if dryRun {
             context.out.line(style.muted(LLMText.dryRun) + " would run \(request.displayString)")
-            return wouldRecord(tokens: tokens, log: log)
+            let served = ServedModel(alias: entry.alias, backend: backend.rawValue, model: repository, apiModel: MLXServer.apiModel, context: tokens,
+                                     maxOutput: entry.maxOutput, port: port, startedAt: context.services.clock.now())
+            return await wouldRecord(served, log: log)
         }
 
         context.out.line(style.muted("loading \(entry.alias) (\(ByteText.short(model.sizeBytes))) in \(backend.displayName)…"))
@@ -216,7 +223,7 @@ struct ServeRun {
             context.err.line("the whole log: \(context.display(log))")
             return ExitCode.failure
         }
-        return ready(served)
+        return await ready(served)
     }
 
     /// The most mlx_lm.server may keep of finished conversations. Without a limit it keeps ten, and ten long ones can fill
@@ -285,7 +292,7 @@ struct ServeRun {
         if let port, port != serverPort {
             return fail("LM Studio's server already runs on port \(serverPort), and it has only one")
         }
-        if let current, current.context == tokens, current.isReachable { return alreadyServing(current, tokens: tokens) }
+        if let current, current.context == tokens, current.isReachable { return await alreadyServing(current, tokens: tokens) }
         if let current, current.context != tokens, current.isBusy {
             return fail("LM Studio is answering a request with \(entry.alias) right now, and changing its context length means loading it again. Try once it is done")
         }
@@ -304,7 +311,9 @@ struct ServeRun {
         }
         if dryRun {
             for step in steps { context.out.line(style.muted(LLMText.dryRun) + " would run \(Shell.join(["lms"] + step))") }
-            return wouldRecord(tokens: tokens, log: nil)
+            let served = ServedModel(alias: entry.alias, backend: backend.rawValue, model: key, apiModel: identifier, context: tokens,
+                                     maxOutput: entry.maxOutput, port: serverPort, startedAt: context.services.clock.now())
+            return await wouldRecord(served, log: nil)
         }
         context.out.line(style.muted("loading \(entry.alias) (\(ByteText.short(model.sizeBytes))) in \(backend.displayName)…"))
         for step in steps {
@@ -318,7 +327,7 @@ struct ServeRun {
                                  port: serverPort, startedAt: context.services.clock.now(), startedServer: server?.running != true || earlier)
         guard save(served) else { return ExitCode.failure }
         switch await runtime.proveReady(baseURL: "http://127.0.0.1:\(serverPort)/v1", apiModel: identifier, timeout: 300) {
-        case .ready: return ready(served)
+        case .ready: return await ready(served)
         case .failed(let message): return fail("LM Studio loaded \(entry.alias), but it does not answer: \(message)")
         case .timedOut: return fail("LM Studio loaded \(entry.alias), but it did not answer within 5m")
         }
@@ -336,28 +345,70 @@ struct ServeRun {
         }
     }
 
-    private func wouldRecord(tokens: Int, log: URL?) -> Int32 {
-        context.out.line(style.muted(LLMText.dryRun) + " would wait for a reply, then record \(entry.alias) with \(LLMText.tokens(tokens)) tokens of context in \(context.display(runtime.files.state))")
+    private func wouldRecord(_ served: ServedModel, log: URL?) async -> Int32 {
+        context.out.line(style.muted(LLMText.dryRun) + " would wait for a reply, then record \(entry.alias) with \(LLMText.tokens(served.context)) tokens of context in \(context.display(runtime.files.state))")
         if let log { context.out.line(style.muted(LLMText.dryRun) + " would log to \(context.display(log))") }
+        await shareOnTailnet(served)
         return ExitCode.ok
     }
 
-    private func alreadyServing(_ current: RunningModel, tokens: Int) -> Int32 {
+    private func alreadyServing(_ current: RunningModel, tokens: Int) async -> Int32 {
         let served = ServedModel(alias: entry.alias, backend: backend.rawValue, model: current.model, apiModel: current.apiModel, context: tokens,
                                  maxOutput: entry.maxOutput, port: current.port, pid: current.pid,
                                  startedAt: current.served?.startedAt ?? context.services.clock.now(), startedServer: current.served?.startedServer ?? false)
         if dryRun {
             context.out.line(style.muted("· \(entry.alias) is already running; nothing to start"))
+            await shareOnTailnet(served)
             return ExitCode.ok
         }
         if served != current.served, !save(served) { return ExitCode.failure }
         context.out.line(style.muted("· \(entry.alias) was already running"))
-        return ready(served)
+        return await ready(served)
     }
 
-    private func ready(_ served: ServedModel) -> Int32 {
+    private func ready(_ served: ServedModel) async -> Int32 {
         context.out.line(style.ok("✓") + " \(style.accent(entry.alias)) is ready on http://127.0.0.1:\(served.port)/v1")
         context.out.line(style.muted("  model \"\(served.apiModel)\" · \(LLMText.tokens(served.context)) tokens of context · \(backend.displayName)\(served.pid.map { " · PID \($0)" } ?? "")"))
+        await shareOnTailnet(served)
         return ExitCode.ok
+    }
+
+    // MARK: Tailnet
+
+    /// Shares the model with the other Macs on the tailnet, or with --local stops sharing it. Says nothing without
+    /// Tailscale. Not being able to share it is only a warning, because the model runs either way.
+    private func shareOnTailnet(_ served: ServedModel) async {
+        let tailnet = Tailnet(context: context)
+        guard let status = await tailnet.status() else { return }
+        if let problem = Tailnet.problem(status) {
+            if !local { context.out.line(style.muted("· \(problem), so only this Mac can reach \(entry.alias)")) }
+            return
+        }
+        guard let me = status.me else { return }
+        let handlers = await tailnet.handlers(on: me)
+        let steps = local ? Tailnet.unshareSteps([entry.alias], handlers: handlers) : Tailnet.shareSteps(served, handlers: handlers)
+        let address = "http://\(me.dnsName)\(Tailnet.path(entry.alias))/v1"
+        if dryRun {
+            for step in steps {
+                context.out.line(style.muted(LLMText.dryRun) + " would run \(tailnet.request(step)?.displayString ?? Shell.join(["tailscale"] + step))")
+            }
+            if !local, steps.isEmpty { context.out.line(style.muted("· already shared on your tailnet at \(address)")) }
+            return
+        }
+        if local {
+            guard !steps.isEmpty else { return }
+            if let problem = await tailnet.run(steps) {
+                context.warn("could not stop sharing \(entry.alias) on your tailnet: \(problem)")
+            } else {
+                context.out.line(style.ok("✓") + " stopped sharing \(entry.alias) on your tailnet")
+            }
+            return
+        }
+        if let problem = await tailnet.run(steps) {
+            context.warn("could not share \(entry.alias) on your tailnet, so only this Mac can reach it: \(problem)")
+            return
+        }
+        context.out.line(style.ok("✓") + " shared on your tailnet at \(address)")
+        context.out.line(style.muted("  On another Mac on the tailnet, 'shawn llm use \(entry.alias)' points its agents here. --local keeps it to this Mac"))
     }
 }

@@ -6,15 +6,18 @@ struct LLMUseCommand: BuiltinCommand {
     let name = "llm use"
     let section = BuiltinSection.models
     let summary = "Point OpenCode and Pi at a local model"
-    let usage = "<alias> [--agent opencode|pi|all] [--dry-run]"
+    let usage = "<alias> [--agent opencode|pi|all] [--on MAC] [--dry-run]"
     let details: String? = """
     Adds the model to each agent's settings under the provider 'local' and makes it the default model. Other \
     providers and settings stay as they are, comments included. Each file is backed up to ~/.shawn/backups before it \
     changes, and running it again changes nothing. With a context under about 96,000 tokens it also lowers how much \
-    each agent keeps when it compacts a conversation. --dry-run prints the changes as a diff.
+    each agent keeps when it compacts a conversation. --dry-run prints the changes as a diff. A model running on this \
+    Mac comes first. Without one, it looks for the model on the other Macs on your tailnet, where 'shawn llm serve' \
+    shares it, and uses that Mac's address. --on picks the Mac by its tailnet name, such as studio.
     """
     let options = [
         OptionSpec("agent", value: "NAME", choices: ["opencode", "pi", "all"], "The agent to set up: opencode, pi, or all (the default)"),
+        OptionSpec("on", value: "MAC", "Use the model another Mac on the tailnet shares, even when this Mac runs it too"),
         OptionSpec("dry-run", short: "n", "Print the changes as a diff; write nothing"),
     ]
 
@@ -37,22 +40,78 @@ struct LLMUseCommand: BuiltinCommand {
         }
         let runtime = LLMRuntime(context: context)
         runtime.reportIssues()
-        guard let entry = runtime.model(alias, command: "use") else { return ExitCode.usage }
-        guard let model = await target(entry, runtime: runtime) else { return ExitCode.failure }
+        let mac = parsed.value("on")
+        let model: AgentModel
+        if mac == nil, let entry = runtime.registry.model(alias), let local = await running(entry, runtime: runtime) {
+            model = local
+        } else {
+            let name = runtime.registry.model(alias)?.alias ?? alias
+            switch await remote(name, on: mac, runtime: runtime) {
+            case .found(let found): model = found
+            case .failed: return ExitCode.failure
+            case .missing:
+                guard let entry = runtime.model(alias, command: "use") else { return ExitCode.usage }
+                guard let target = notRunning(entry, runtime: runtime) else { return ExitCode.failure }
+                model = target
+            }
+        }
         return UseRun(context: context, files: AgentFiles(environment: context.environment), agents: agents, model: model,
                       dryRun: parsed.has("dry-run")).start()
     }
 
-    /// Where and how the model is served, or would be once `serve` starts it.
-    private func target(_ entry: ModelEntry, runtime: LLMRuntime) async -> AgentModel? {
+    /// Where and how this Mac serves the model, when it does.
+    private func running(_ entry: ModelEntry, runtime: LLMRuntime) async -> AgentModel? {
         let context = runtime.context, style = context.style
-        if let copy = await runtime.running().first(where: { $0.alias == entry.alias }) {
-            if !copy.isReachable {
-                context.out.line(style.warn("!") + " LM Studio has \(entry.alias) loaded, but its server is off. 'shawn llm serve \(entry.alias)' turns it on")
-            }
-            return AgentModel(alias: entry.alias, baseURL: copy.baseURL, apiModel: copy.apiModel,
-                              context: copy.served?.context ?? copy.context ?? entry.context, maxOutput: copy.served?.maxOutput ?? entry.maxOutput)
+        guard let copy = await runtime.running().first(where: { $0.alias == entry.alias }) else { return nil }
+        if !copy.isReachable {
+            context.out.line(style.warn("!") + " LM Studio has \(entry.alias) loaded, but its server is off. 'shawn llm serve \(entry.alias)' turns it on")
         }
+        return AgentModel(alias: entry.alias, baseURL: copy.baseURL, apiModel: copy.apiModel,
+                          context: copy.served?.context ?? copy.context ?? entry.context, maxOutput: copy.served?.maxOutput ?? entry.maxOutput)
+    }
+
+    private enum Remote { case found(AgentModel), missing, failed }
+
+    /// The model another Mac on the tailnet shares. Without --on, a model no Mac shares is no failure, since this Mac can still serve it.
+    private func remote(_ alias: String, on name: String?, runtime: LLMRuntime) async -> Remote {
+        let context = runtime.context, style = context.style
+        let fail = { (text: String) -> Remote in
+            context.fail("shawn \(self.name): \(text)")
+            return .failed
+        }
+        let tailnet = Tailnet(context: context)
+        let status = await tailnet.status()
+        guard let status, status.isConnected else {
+            guard name != nil else { return .missing }
+            return fail(status == nil ? "--on needs Tailscale, which is not installed or does not answer" : "--on needs Tailscale, which is not connected")
+        }
+        var macs = status.otherMacs
+        if let name {
+            if status.me?.isCalled(name) == true { return fail("\(name) is this Mac. Without --on, use takes the model running here") }
+            guard let mac = status.peers.first(where: { $0.isCalled(name) }) else { return fail("there is no Mac called \(name) on your tailnet") }
+            guard mac.online else { return fail("\(mac.label) is offline") }
+            macs = [mac]
+        }
+        let offers = await tailnet.offers(from: macs).filter { offer in offer.models.contains { $0.alias == alias } }
+        for (index, offer) in offers.enumerated() {
+            guard let shared = offer.models.first(where: { $0.alias == alias }) else { continue }
+            guard await tailnet.answers(offer, alias: alias) else {
+                context.warn("\(offer.device.label) shares \(alias), but it does not answer. 'shawn llm serve \(alias)' on it starts it again")
+                continue
+            }
+            context.out.line(style.ok("✓") + " \(alias) runs on \(offer.device.label), so the agents use it over Tailscale")
+            let others = offers.dropFirst(index + 1).map(\.device.label)
+            if !others.isEmpty { context.note("\(others.joined(separator: ", ")) \(others.count == 1 ? "shares" : "share") it too. --on picks the Mac") }
+            return .found(AgentModel(alias: alias, baseURL: offer.baseURL(alias), apiModel: shared.apiModel,
+                                     context: shared.context, maxOutput: shared.maxOutput))
+        }
+        if let name, offers.isEmpty { return fail("\(macs.first?.label ?? name) does not share \(alias). 'shawn llm serve \(alias)' on it shares it") }
+        return name == nil ? .missing : .failed
+    }
+
+    /// Where the model would be once `serve` starts it on this Mac.
+    private func notRunning(_ entry: ModelEntry, runtime: LLMRuntime) -> AgentModel? {
+        let context = runtime.context, style = context.style
         let backend = entry.backend
         guard backend != .exo || entry.hf != nil else {
             context.fail("shawn \(name): \(entry.alias) runs on exo, which needs an hf: repository in its entry")
@@ -190,7 +249,7 @@ struct UseRun {
         let changed = edits.filter(\.changes)
         let place = "\(model.baseURL), \(LLMText.tokens(model.context)) tokens"
         if changed.isEmpty {
-            context.out.line(style.ok("✓") + " \(names) already use \(style.accent("\(localProvider)/\(model.alias)")) (\(place)). Nothing changed")
+            context.out.line(style.ok("✓") + " \(names) already \(agents.count == 1 ? "uses" : "use") \(style.accent("\(localProvider)/\(model.alias)")) (\(place)). Nothing changed")
             return ExitCode.ok
         }
         if dryRun {
@@ -232,7 +291,7 @@ struct UseRun {
         }
         for note in notes { context.out.line(style.muted("· \(note)")) }
         guard !failed else { return ExitCode.failure }
-        context.out.line(style.ok("✓") + " \(names) now use \(style.accent("\(localProvider)/\(model.alias)")) (\(place))")
+        context.out.line(style.ok("✓") + " \(names) now \(agents.count == 1 ? "uses" : "use") \(style.accent("\(localProvider)/\(model.alias)")) (\(place))")
         return ExitCode.ok
     }
 
