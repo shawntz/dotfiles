@@ -40,7 +40,8 @@ final class FakeProcesses: ProcessInspecting, @unchecked Sendable {
     }
 }
 
-/// A local server that answers from a table: path to status and body. Missing paths get no answer at all.
+/// A local server that answers from a table: port and path, such as `8080/health`, to status and body. Another Mac
+/// is its name and the path, such as `studio.tail1234.ts.net/llm/_models.json`. Missing paths get no answer at all.
 final class FakeLocalHTTP: LocalHTTP, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String: (Int, String)] = [:]
@@ -59,8 +60,13 @@ final class FakeLocalHTTP: LocalHTTP, @unchecked Sendable {
         lock.withLock { streams[path] = answers }
     }
 
+    private static func key(_ url: URL) -> String {
+        let host = url.host ?? ""
+        return host == "127.0.0.1" || host == "localhost" ? "\(url.port ?? 0)\(url.path)" : host + url.path
+    }
+
     func stream(_ url: URL, body: Data, timeout: TimeInterval) async -> (status: Int, lines: [StreamedLine])? {
-        let key = "\(url.port ?? 0)\(url.path)"
+        let key = Self.key(url)
         return lock.withLock {
             log.append("STREAM \(key) " + String(decoding: body, as: UTF8.self))
             guard var queue = streams[key], let first = queue.first else { return nil }
@@ -70,7 +76,7 @@ final class FakeLocalHTTP: LocalHTTP, @unchecked Sendable {
     }
 
     func send(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval) async -> (status: Int, body: Data)? {
-        let key = "\(url.port ?? 0)\(url.path)"
+        let key = Self.key(url)
         let answer: (Int, String)? = lock.withLock {
             log.append("\(method) \(key)" + (url.query.map { "?" + $0 } ?? "") + (body.map { " " + String(decoding: $0, as: UTF8.self) } ?? ""))
             return answers[key]
@@ -621,6 +627,211 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(setup.out.contains("'llm:Set up, download and serve local models, and point agents at them'"), setup.out)
         XCTAssertTrue(setup.out.contains("'--agent[The agent to set up: opencode, pi, or all (the default)]:name:(opencode pi all)'"), setup.out)
         XCTAssertTrue(setup.out.contains("shawn --no-update llm list --names"))
+    }
+
+    // MARK: tailnet
+
+    /// This Mac, `me`, is on a tailnet with the other Mac (studio or macbook), an iPhone, a Mullvad exit node and a Mac
+    /// that is offline. `handlers` is what `tailscale serve status --json` has for port 80 of this Mac.
+    private func onTailnet(_ setup: Setup, me: String = "studio", handlers: String = "{}", state: String = "Running") {
+        setup.harness.sandbox.shim("tailscale", "exit 0")
+        let device = { (name: String, os: String, online: Bool) in
+            #"{"HostName":"\#(name)","DNSName":"\#(name).tail1234.ts.net.","OS":"\#(os)","Online":\#(online)}"#
+        }
+        let other = me == "studio" ? "macbook" : "studio"
+        let peers = [#""a":\#(device(other, "macOS", true))"#, #""b":\#(device("phone", "iOS", true))"#, #""d":\#(device("old-mac", "macOS", false))"#,
+                     #""c":{"HostName":"us-lax-wg-402","DNSName":"us-lax-wg-402.mullvad.ts.net.","OS":"","Online":true}"#]
+        setup.harness.launcher.respond("tailscale status --json", stdout: #"{"BackendState":"\#(state)","MagicDNSSuffix":"tail1234.ts.net","Self":\#(device(me, "macOS", true)),"Peer":{\#(peers.joined(separator: ","))}}"#)
+        servesOnTailnet(setup, me: me, handlers: handlers)
+    }
+
+    private func servesOnTailnet(_ setup: Setup, me: String = "studio", handlers: String) {
+        setup.harness.launcher.respond("tailscale serve status --json", stdout: #"{"Web":{"\#(me).tail1234.ts.net:80":{"Handlers":\#(handlers)}}}"#)
+    }
+
+    /// The handlers when `models` is the list of shared models, each on its port.
+    private func sharing(_ models: [(alias: String, port: Int, context: Int)], also: String = "") -> String {
+        let list = models.map { #"{"alias":"\#($0.alias)","api_model":"default_model","backend":"mlx","context":\#($0.context),"max_output":8192,"model":"mlx-community/\#($0.alias)"}"# }
+        let text = String(decoding: try! JSONEncoder().encode("[" + list.joined(separator: ",") + "]"), as: UTF8.self)
+        let proxies = models.map { #""/llm/\#($0.alias)":{"Proxy":"http://127.0.0.1:\#($0.port)"}"# }
+        return "{" + ([also].filter { !$0.isEmpty } + proxies + [#""/llm/_models.json":{"Text":\#(text)}"#]).joined(separator: ",") + "}"
+    }
+
+    /// The `tailscale serve` commands that changed something.
+    private func tailscaleChanges(_ setup: Setup) -> [[String]] {
+        setup.harness.launcher.requests.filter { $0.displayString.hasPrefix("tailscale serve --") }.map(\.arguments)
+    }
+
+    func testServeSharesTheModelOnTheTailnetAndKeepsWhatIsThere() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        onTailnet(setup, handlers: sharing([("big", 8081, 65536)], also: #""/":{"Proxy":"http://127.0.0.1:3000"}"#))
+        let code = await setup.run(["serve", "small"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(tailscaleChanges(setup), [
+            ["serve", "--bg", "--yes", "--http=80", "--set-path=/llm/small", "http://127.0.0.1:8080"],
+            ["serve", "--bg", "--yes", "--http=80", "--set-path=/llm/_models.json",
+             #"text:[{"alias":"big","api_model":"default_model","backend":"mlx","context":65536,"max_output":8192,"model":"mlx-community/big"},"#
+                + #"{"alias":"small","api_model":"default_model","backend":"mlx","context":131072,"max_output":8192,"model":"mlx-community/Small-4bit"}]"#],
+        ])
+        XCTAssertTrue(setup.out.hasSuffix("""
+        ✓ shared on your tailnet at http://studio.tail1234.ts.net/llm/small/v1
+          On another Mac on the tailnet, 'shawn llm use small' points its agents here. --local keeps it to this Mac
+
+        """), setup.out)
+
+        // Tailscale has it now, so serving it again changes nothing there.
+        servesOnTailnet(setup, handlers: #"{"/llm/small":{"Proxy":"http://127.0.0.1:8080"},"/llm/_models.json":{"Text":"#
+                        + String(decoding: try! JSONEncoder().encode(String(tailscaleChanges(setup)[1][5].dropFirst(5))), as: UTF8.self) + "}}")
+        let again = await setup.fresh(["serve", "small"])
+        XCTAssertEqual(again.code, 0, again.err)
+        XCTAssertEqual(tailscaleChanges(setup).count, 2)
+        XCTAssertTrue(again.out.hasSuffix("✓ shared on your tailnet at http://studio.tail1234.ts.net/llm/small/v1\n  On another Mac on the tailnet, 'shawn llm use small' points its agents here. --local keeps it to this Mac\n"), again.out)
+    }
+
+    func testServeLocalStopsSharingAndTheDryRunChangesNothing() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        onTailnet(setup, handlers: sharing([("small", 8080, 131072)]))
+        let dry = await setup.fresh(["serve", "small", "--dry-run"])
+        XCTAssertEqual(dry.code, 0, dry.err)
+        // The list has the model under another name, so it would change.
+        XCTAssertTrue(dry.out.contains("[dry-run] would run tailscale serve --bg --yes --http=80 --set-path=/llm/_models.json 'text:[{\"alias\":\"small\","), dry.out)
+        XCTAssertFalse(dry.out.contains("--set-path=/llm/small "), "the proxy is right already")
+        XCTAssertEqual(tailscaleChanges(setup), [])
+        let local = await setup.fresh(["serve", "small", "--local"])
+        XCTAssertEqual(local.code, 0, local.err)
+        XCTAssertEqual(tailscaleChanges(setup), [
+            ["serve", "--yes", "--http=80", "--set-path=/llm/_models.json", "off"],
+            ["serve", "--yes", "--http=80", "--set-path=/llm/small", "off"],
+        ])
+        XCTAssertTrue(local.out.hasSuffix("✓ stopped sharing small on your tailnet\n"), local.out)
+        XCTAssertFalse(local.out.contains("shared on"), local.out)
+    }
+
+    func testServeStillWorksWhenTheTailnetCannotHaveIt() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        onTailnet(setup, state: "Stopped")
+        let stopped = await setup.fresh(["serve", "small"])
+        XCTAssertEqual(stopped.code, 0, stopped.err)
+        XCTAssertTrue(stopped.out.hasSuffix("· Tailscale is not connected, so only this Mac can reach small\n"), stopped.out)
+        XCTAssertEqual(tailscaleChanges(setup), [])
+
+        onTailnet(setup)
+        setup.harness.launcher.respond("--set-path=/llm/small", stderr: "error: listener already exists for port 80", exit: 1)
+        let failed = await setup.fresh(["serve", "small"])
+        XCTAssertEqual(failed.code, 0, "the model runs either way")
+        XCTAssertTrue(failed.err.contains("could not share small on your tailnet, so only this Mac can reach it: 'tailscale serve --bg --yes --http=80 --set-path=/llm/small http://127.0.0.1:8080' failed: error: listener already exists for port 80"), failed.err)
+        XCTAssertEqual(tailscaleChanges(setup).count, 1, "no list names a model that cannot be reached")
+    }
+
+    func testStopStopsSharingEvenWhenTheModelIsGone() async {
+        let setup = makeSetup()
+        download("mlx-community/Small-4bit", weights: 3000, in: setup)
+        serverComesUp(setup)
+        _ = await setup.run(["serve", "small"])
+        onTailnet(setup, handlers: sharing([("small", 8080, 131072), ("big", 8081, 65536)]))
+        let stop = await setup.fresh(["stop", "small"])
+        XCTAssertEqual(stop.code, 0, stop.err)
+        XCTAssertEqual(tailscaleChanges(setup).first, ["serve", "--bg", "--yes", "--http=80", "--set-path=/llm/_models.json",
+                                                       #"text:[{"alias":"big","api_model":"default_model","backend":"mlx","context":65536,"max_output":8192,"model":"mlx-community/big"}]"#])
+        XCTAssertEqual(tailscaleChanges(setup).last, ["serve", "--yes", "--http=80", "--set-path=/llm/small", "off"])
+        XCTAssertTrue(stop.out.hasSuffix("✓ stopped small (mlx_lm.server), which frees 3.0 GB\n✓ stopped sharing small on your tailnet\n"), stop.out)
+
+        // After a restart the server is gone, but Tailscale still shares it.
+        let setup2 = makeSetup()
+        onTailnet(setup2, handlers: sharing([("big", 8081, 65536)]))
+        setup2.harness.launcher.respond("--set-path=/llm/big off", stderr: "error: failed to remove web serve: handler does not exist", exit: 1)
+        let gone = await setup2.fresh(["stop", "big"])
+        XCTAssertEqual(gone.code, 0, gone.err)
+        XCTAssertEqual(gone.out, "· big is not running, so there is nothing to stop\n✓ stopped sharing big on your tailnet\n")
+        XCTAssertEqual(tailscaleChanges(setup2), [["serve", "--yes", "--http=80", "--set-path=/llm/_models.json", "off"], ["serve", "--yes", "--http=80", "--set-path=/llm/big", "off"]])
+    }
+
+    func testUseFindsTheModelAnotherMacShares() async {
+        let setup = makeSetup()
+        onTailnet(setup, me: "macbook")
+        let list = #"[{"alias":"small","api_model":"default_model","backend":"mlx","context":65536,"max_output":4096,"model":"mlx-community/Small-4bit"},"#
+            + #"{"alias":"only-there","api_model":"default_model","backend":"mlx","context":32768,"max_output":4096,"model":"mlx-community/Other"}]"#
+        setup.http.answer("studio.tail1234.ts.net/llm/_models.json", list)
+        setup.http.answer("studio.tail1234.ts.net/llm/small/v1/models")
+        setup.http.answer("studio.tail1234.ts.net/llm/only-there/v1/models")
+        let code = await setup.run(["use", "small", "--agent", "pi"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.hasPrefix("✓ small runs on studio, so the agents use it over Tailscale\n"), setup.out)
+        XCTAssertTrue(setup.out.hasSuffix("✓ Pi now uses local/small (http://studio.tail1234.ts.net/llm/small/v1, 65,536 tokens)\n"), setup.out)
+        let models = try? JSONCText(setup.file(".pi/agent/models.json") ?? "")
+        XCTAssertEqual(models?.value(at: ["providers", "local", "baseUrl"]), "http://studio.tail1234.ts.net/llm/small/v1")
+        XCTAssertEqual(models?.value(at: ["providers", "local", "models"]),
+                       [["id": "default_model", "name": "small", "input": ["text"], "contextWindow": 65_536, "maxTokens": 4_096]])
+        // Only the Mac that is online, and not the phone, the exit node or this Mac.
+        XCTAssertEqual(setup.http.requests.filter { $0.contains("tail1234") || $0.contains("mullvad") },
+                       ["GET studio.tail1234.ts.net/llm/_models.json", "GET studio.tail1234.ts.net/llm/small/v1/models"])
+
+        // A model only the other Mac knows.
+        let other = await setup.fresh(["use", "only-there", "--agent", "pi", "--dry-run"])
+        XCTAssertEqual(other.code, 0, other.err)
+        XCTAssertTrue(other.out.contains(#"+      "baseUrl": "http://studio.tail1234.ts.net/llm/only-there/v1","#), other.out)
+    }
+
+    func testUseLeavesAModelWhoseServerDoesNotAnswer() async {
+        let setup = makeSetup()
+        onTailnet(setup, me: "macbook")
+        setup.http.answer("studio.tail1234.ts.net/llm/_models.json", #"[{"alias":"small","api_model":"default_model","backend":"mlx","context":65536,"max_output":4096,"model":"m"}]"#)
+        let code = await setup.run(["use", "small", "--agent", "pi", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.err.contains("studio shares small, but it does not answer. 'shawn llm serve small' on it starts it again"), setup.err)
+        XCTAssertTrue(setup.out.hasPrefix("· small is not running. 'shawn llm serve small' starts it;"), setup.out)
+        XCTAssertTrue(setup.out.contains(#"+      "baseUrl": "http://127.0.0.1:8080/v1","#), setup.out)
+    }
+
+    func testUseOnNamesTheMac() async {
+        let setup = makeSetup()
+        onTailnet(setup, me: "macbook")
+        for (mac, message) in [("nope", "there is no Mac called nope on your tailnet"), ("macbook", "macbook is this Mac. Without --on, use takes the model running here"),
+                               ("old-mac", "old-mac is offline"), ("Studio", "studio does not share small. 'shawn llm serve small' on it shares it")] {
+            let result = await setup.fresh(["use", "small", "--on", mac, "--dry-run"])
+            XCTAssertEqual(result.code, ExitCode.failure, mac)
+            XCTAssertEqual(result.err, "✗ shawn llm use: \(message)\n", mac)
+        }
+        setup.http.answer("studio.tail1234.ts.net/llm/_models.json", #"[{"alias":"small","api_model":"default_model","backend":"mlx","context":65536,"max_output":4096,"model":"m"}]"#)
+        setup.http.answer("studio.tail1234.ts.net/llm/small/v1/models")
+        let found = await setup.fresh(["use", "small", "--on", "studio.tail1234.ts.net", "--agent", "pi", "--dry-run"])
+        XCTAssertEqual(found.code, 0, found.err)
+        XCTAssertTrue(found.out.hasPrefix("✓ small runs on studio, so the agents use it over Tailscale\n"), found.out)
+    }
+
+    func testStatusListsWhatTheTailnetShares() async {
+        let setup = makeSetup()
+        onTailnet(setup, handlers: sharing([("small", 8080, 131072)]))
+        setup.http.answer("macbook.tail1234.ts.net/llm/_models.json", #"[{"alias":"tiny","api_model":"default_model","backend":"mlx","context":32768,"max_output":4096,"model":"m"}]"#)
+        let code = await setup.run(["status"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.out, """
+        No local model is running. Start one with 'shawn llm serve <alias>'.
+
+        On your tailnet
+        MODEL   MAC        CONTEXT   ADDRESS
+        small   this Mac   131,072   http://studio.tail1234.ts.net/llm/small/v1
+        tiny    macbook    32,768    http://macbook.tail1234.ts.net/llm/tiny/v1
+        'shawn llm use <alias>' points the agents at a model on another Mac.
+
+        """)
+    }
+
+    func testTailnetStepsAndNames() {
+        let studio = Tailnet.Device(hostName: "Shawn’s Mac Studio", dnsName: "shawns-mac-studio.tail1234.ts.net", os: "macOS", online: true)
+        for name in ["shawns-mac-studio", "SHAWNS-MAC-STUDIO", "shawns-mac-studio.tail1234.ts.net.", "Shawn’s Mac Studio"] { XCTAssertTrue(studio.isCalled(name), name) }
+        XCTAssertFalse(studio.isCalled("shawns-mac"))
+        XCTAssertEqual(studio.label, "shawns-mac-studio")
+        XCTAssertNil(Tailnet.problem(nil), "without Tailscale there is nothing to say")
+        XCTAssertEqual(Tailnet.problem(Tailnet.Status(state: "Running", me: Tailnet.Device(hostName: "a", dnsName: "", os: "macOS", online: true), peers: [], suffix: "")),
+                       "MagicDNS is off for your tailnet, and other Macs need it to reach this one")
+        XCTAssertEqual(Tailnet.unshareSteps(["small"], handlers: [:]), [], "nothing to stop sharing")
     }
 
     // MARK: use
