@@ -21,12 +21,19 @@ items:
   - dock:
       apps:
         - Google Chrome
-        - Spotify
+        - Firefox
         - Slack
-        - {app: Aero Dogfood, fallback: Aero}   # whichever Aero build is installed (with both, the one in the Dock stays)
-        - Herdr
         - Granola
-        # - Cursor                               # another app: its name in /Applications
+        # - {app: Aero Dogfood, fallback: Aero}   # whichever Aero build is installed (with both, the one in the Dock stays)
+        - Rex
+        - T3 Code (Beta)
+        - Linear
+        - ChatGPT
+        - Claude
+        - Xcode
+        - Music
+        - Spotify
+        - 1Password
       folders:
         - {path: ~/Developer, view: grid, display: folder, sort: name}
       settings:
