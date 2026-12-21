@@ -48,6 +48,6 @@ steps:
     - "A new SSH key, then a GitHub sign-in. Think of it as your backstage pass."
     - "Every commit gets your signature now. Like an autograph on the liner notes."
   terminal:
-    - "Installing Herdr, your new everyday terminal. Dark, quiet, my style."
-    - "Herdr core keeps every session running underneath. My kind of rhythm section."
-    - "Claude Code, Codex and Grok each get a Herdr hook. Now it's a full band."
+    - "Installing Rex, your new everyday terminal. Dark, quiet, my style."
+    - "Rex keeps every session running underneath. My kind of rhythm section."
+    - "Claude Code and Codex each get a Rex hook. Now it's a full band."

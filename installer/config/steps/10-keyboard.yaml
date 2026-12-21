@@ -30,7 +30,7 @@ items:
     mode: "0600"
 
   # ── Hammerspoon ────────────────────────────────────────────────────────
-  # Jason Rudolph's keyboard modules (MIT, LICENSE included) with Herdr as the
+  # Jason Rudolph's keyboard modules (MIT, LICENSE included) with Rex as the
   # terminal and an app list for Hyper + key.
   - copy: hammerspoon
     to: ~/.hammerspoon

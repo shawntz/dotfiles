@@ -198,10 +198,10 @@ steps:
     - "macOS is gonna ask about keyboard permissions. Just say yes, babe."
     - "Making a Hyper key. It's like Caps Lock, but with ambition."
   terminal:
-    - "Setting up Herdr. Your terminal is about to be way less lame."
+    - "Setting up Rex. Your terminal is about to be way less lame."
     - "Terminal glow-up in progress. Very hacker. Very me."
-    - "Herdr is your default terminal now. The old one can sit in the back."
-    - "Hooking Herdr up to Claude, Codex and Grok. Group chat!"
+    - "Rex is your default terminal now. The old one can sit in the back."
+    - "Hooking Rex up to Claude and Codex. Group chat!"
   claude:
     - "Giving Claude your settings and your status line. Very chic."
     - "Installing your custom spinner words. Claude talks fancy now."

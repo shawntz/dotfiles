@@ -11,7 +11,7 @@
 #   - cask: google-gemini
 #     app: Gemini.app
 #
-# The Claude desktop app is in 04-apps; the Herdr hooks for these tools are
+# The Claude desktop app is in 04-apps; the Rex hooks for these tools are
 # installed by 11-terminal.
 
 id: ai

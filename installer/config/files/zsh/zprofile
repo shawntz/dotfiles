@@ -1,6 +1,6 @@
 # ~/.zprofile: PATH for login shells. Installed by Shawn's Dotfiles.
 #
-# Herdr and Ghostty start login shells, and so do apps that ask a login shell
+# Rex and Ghostty start login shells, and so do apps that ask a login shell
 # for your PATH, so this is the one place PATH is built. ~/.zshrc sources this
 # file for the occasional non-login shell.
 #
@@ -32,7 +32,7 @@ if [[ -n "${HOMEBREW_PREFIX:-}" && -d "$HOMEBREW_PREFIX/opt/rustup/bin" ]]; then
   path=("$HOMEBREW_PREFIX/opt/rustup/bin" $path)
 fi
 
-# Tools installed outside Homebrew: Claude Code, Herdr core, shawn and your own
+# Tools installed outside Homebrew: Claude Code, shawn and your own
 # scripts live in ~/.local/bin; the Grok CLI lives in ~/.grok/bin. Grok goes
 # first because the Cursor CLI also installs a command called `agent`.
 path=("$HOME/.local/bin" $path)

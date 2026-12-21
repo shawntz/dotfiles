@@ -14,7 +14,7 @@
 # the buildkite tap (trusted as a whole on the old laptop) needs
 # `trusted: true`.
 #
-# Elsewhere: mas is in 01-bootstrap, codex and chatgpt in 05-ai, herdr-app in
+# Elsewhere: mas is in 01-bootstrap, codex and chatgpt in 05-ai, rex-app in
 # 11-terminal, and apps that were not installed with Homebrew in 04-apps.
 # Claude Code uses its own installer (05-ai), not the claude-code cask.
 
@@ -106,7 +106,7 @@ items:
   - cask: caffeine
     note: app was deleted on the old laptop; only its Homebrew record was left
   - cask: ghostty
-    note: the old terminal; Herdr is the default now
+    note: the old terminal; Rex is the default now
   - cask: hammerspoon
   - cask: karabiner-elements
   - cask: localsend

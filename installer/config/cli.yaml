@@ -82,9 +82,9 @@ upgrade:                    # `shawn upgrade` runs these in order, in your termi
   - name: uv tools
     run: uv tool upgrade --all
     if: command -v uv >/dev/null
-  - name: Herdr integrations
-    run: herdr integration install claude && herdr integration install codex && herdr integration install grok
-    if: command -v herdr >/dev/null
+  - name: Rex skill and hooks
+    run: rex skill setup --agent claude --agent codex
+    if: command -v rex >/dev/null
 
 statusline:                 # short lines for `shawn statusline`; one per prompt, so it never flickers
   quips:
@@ -156,7 +156,7 @@ commands:
     usage: "[grok arguments…]"
     help: |
       Runs `grok update`, then starts grok with its "terminal" theme, so it wears the same colors
-      as Ghostty and Herdr. (Grok's status line can only be set in ~/.grok/config.toml.)
+      as Ghostty and Rex. (Grok's status line can only be set in ~/.grok/config.toml.)
     update: grok update
     update_timeout: 60
     env:

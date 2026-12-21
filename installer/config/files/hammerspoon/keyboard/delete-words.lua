@@ -1,9 +1,9 @@
 -- Delete words and lines from the home row, in every app. Terminals get the
 -- shell's own keys instead of the macOS text-field ones.
 
--- Herdr, Ghostty and Terminal, by bundle ID so a renamed app still matches.
+-- Rex, Ghostty and Terminal, by bundle ID so a renamed app still matches.
 local terminals = {
-  ['dev.herdr.app'] = true,
+  ['com.superlogical.rex'] = true,
   ['com.mitchellh.ghostty'] = true,
   ['com.apple.Terminal'] = true,
 }
@@ -37,7 +37,7 @@ end)
 -- Shells already treat control + u as "delete to the beginning of the line",
 -- so this hotkey is only enabled outside the terminals (window filters match
 -- apps by name).
-local wf = hs.window.filter.new():setFilters({Herdr = false, Ghostty = false, Terminal = false})
+local wf = hs.window.filter.new():setFilters({Rex = false, Ghostty = false, Terminal = false})
 enableHotkeyForWindowsMatchingFilter(wf, hs.hotkey.new({'ctrl'}, 'u', function()
   keyUpDown({'cmd'}, 'delete')
 end))
