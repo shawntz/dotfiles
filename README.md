@@ -146,7 +146,7 @@ shawn llm status                   # what is running, on which port, with how mu
 shawn llm stop
 ```
 
-The registry is sized for a Mac Studio with an M2 Ultra and 64 GB, of which macOS lets the GPU use 48 GB. Its three models tagged `studio`, qwen3.6-35b-a3b, qwen3.8-27b and glm-4.7-flash, are 30 to 38 GB each and fit there with a full context. On a Mac with less memory, start with deepseek-qwen-4b, which is 3 GB.
+The registry is sized for a Mac Studio with an M2 Ultra and 64 GB, of which macOS lets the GPU use 48 GB. The five models tagged `studio` are 20 to 38 GB each and fit there with a full context: qwen3.6-35b-a3b, qwen3.8-27b, glm-4.7-flash, kat-coder and muse-30b. `shawn llm list` shows every model in the registry with its size, whether it is downloaded and whether it fits, and `shawn llm pull <alias>` downloads one. On a Mac with less memory, start with deepseek-qwen-4b, which is 3 GB.
 
 Pi comes from [its own installer](https://docs.pi.dev/latest/quickstart), as Claude Code and Grok do, and `shawn upgrade` runs `pi update`.
 

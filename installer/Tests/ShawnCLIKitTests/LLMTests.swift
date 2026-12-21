@@ -571,9 +571,14 @@ final class LLMTests: XCTestCase {
             let kinds = (0..<layers).map { $0 % 4 == 3 ? #""full_attention""# : #""linear_attention""# }.joined(separator: ",")
             return #"{"model_type":"\#(type)","text_config":{"num_hidden_layers":\#(layers),"num_attention_heads":\#(heads),"num_key_value_heads":\#(keyValueHeads),"head_dim":256,"max_position_embeddings":262144,"layer_types":[\#(kinds)]}}"#
         }
+        // Muse Glimmer keeps a full context in every fourth layer and the last 2,048 tokens in the others.
+        let museKinds = (0..<52).map { $0 % 4 == 3 ? #""full_attention""# : #""sliding_attention""# }.joined(separator: ",")
+        let muse = #"{"model_type":"muse_glimmer","text_config":{"num_hidden_layers":52,"num_attention_heads":32,"num_key_value_heads":2,"head_dim":128,"max_position_embeddings":1048576,"sliding_window":2048,"layer_types":[\#(museKinds)]}}"#
         let known: [String: (bytes: Int64, config: String)] = [
             "mlx-community/Qwen3.6-35B-A3B-8bit": (37_721_618_757, qwen("qwen3_5_moe", layers: 40, heads: 16, keyValueHeads: 2)),
             "mlx-community/Qwen3.8-27B-8bit": (29_501_436_760, qwen("qwen3_5", layers: 64, heads: 24, keyValueHeads: 4)),
+            "mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit": (21_930_242_138, qwen("qwen3_5_moe", layers: 40, heads: 16, keyValueHeads: 2)),
+            "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit": (19_514_505_747, muse),
             "mlx-community/GLM-4.7-Flash-8bit": (31_821_178_521, #"{"model_type":"glm4_moe_lite","num_hidden_layers":47,"num_attention_heads":20,"num_key_value_heads":20,"hidden_size":2048,"max_position_embeddings":202752,"kv_lora_rank":512,"qk_rope_head_dim":64}"#),
         ]
         let studio = registry.models.filter { $0.tags.contains("studio") }
