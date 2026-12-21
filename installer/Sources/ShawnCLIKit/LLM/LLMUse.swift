@@ -80,6 +80,8 @@ struct AgentFiles {
     let opencode: URL
     /// The other spelling, when both `opencode.json` and `opencode.jsonc` exist.
     let opencodeAlso: URL?
+    /// `$PI_CODING_AGENT_DIR`, or `~/.pi/agent` without it.
+    let piFolder: URL
     let piModels: URL
     let piSettings: URL
     /// `~/.shawn/llm/agents.json`: what `use` changed that it may change back.
@@ -98,10 +100,10 @@ struct AgentFiles {
         case (false, true): opencode = json; opencodeAlso = nil
         default: opencode = jsonc; opencodeAlso = nil
         }
-        let pi = variables["PI_CODING_AGENT_DIR"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+        piFolder = variables["PI_CODING_AGENT_DIR"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
             ?? environment.home.appendingPathComponent(".pi/agent")
-        piModels = pi.appendingPathComponent("models.json")
-        piSettings = pi.appendingPathComponent("settings.json")
+        piModels = piFolder.appendingPathComponent("models.json")
+        piSettings = piFolder.appendingPathComponent("settings.json")
         record = environment.stateDirectory.appendingPathComponent("llm/agents.json")
     }
 }

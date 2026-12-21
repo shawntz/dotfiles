@@ -137,14 +137,18 @@ That installs Figma, adds its line to `steps/04-apps.yaml`, commits it on a bran
 ```sh
 shawn llm setup                    # checks the Mac, then asks before installing mlx-lm, LM Studio, OpenCode or Pi
 shawn llm list                     # each model's size, whether it is downloaded, and whether it fits
-shawn llm pull deepseek-qwen-4b    # 3 GB from Hugging Face
-shawn llm serve deepseek-qwen-4b   # starts mlx_lm.server on port 8080 and waits for a reply
-shawn llm use deepseek-qwen-4b     # makes it OpenCode's and Pi's default model, as local/deepseek-qwen-4b
+shawn llm pull qwen3.6-35b-a3b     # 38 GB from Hugging Face
+shawn llm serve qwen3.6-35b-a3b    # starts mlx_lm.server on port 8080 and waits for a reply
+shawn llm use qwen3.6-35b-a3b      # makes it OpenCode's and Pi's default model, as local/qwen3.6-35b-a3b
 shawn llm bench                    # time to first token, prefill and decode speed, kept in ~/.shawn/llm/bench.jsonl
 shawn llm chat                     # a chat page in the browser that loads nothing from the internet
 shawn llm status                   # what is running, on which port, with how much memory
 shawn llm stop
 ```
+
+The registry is sized for a Mac Studio with an M2 Ultra and 64 GB, of which macOS lets the GPU use 48 GB. Its three models tagged `studio`, qwen3.6-35b-a3b, qwen3.8-27b and glm-4.7-flash, are 30 to 38 GB each and fit there with a full context. On a Mac with less memory, start with deepseek-qwen-4b, which is 3 GB.
+
+Pi comes from [its own installer](https://docs.pi.dev/latest/quickstart), as Claude Code and Grok do, and `shawn upgrade` runs `pi update`.
 
 `serve` gives a model the context length from the registry, 131,072 tokens by default, and lowers it when the model was made for less or the memory cannot hold it. It refuses to load a model that another backend already has in memory, because two copies take twice the memory.
 
@@ -152,7 +156,7 @@ shawn llm stop
 
 A model too large for one Mac can run on several with exo. `shawn llm cluster init` checks the Mac, opens exo and prints what each Mac needs, including how to turn on RDMA over Thunderbolt 5, which is done in Recovery and which `shawn` leaves to you. `shawn llm cluster status` lists the Macs that joined and what keeps them off RDMA, and `shawn llm cluster serve <alias>` loads a model across them. On one Mac, a model that fits runs faster without exo.
 
-The installer app can download models too. Its LOCAL MODELS… screen lists what Hugging Face's mlx-community has, with each model's size and whether it fits this Mac. None is checked to begin with, and the checked ones download at the end of the run. `shawn llm pull mlx-community/<name>` downloads one that is not in the registry. A model added either way goes in `~/.config/shawn/llm.yaml`, which stays on that Mac, and so does a change for one Mac, such as a shorter context on a Mac mini. The [manual](installer/README.md#local-models) has the details.
+The installer app can download models too. Its LOCAL MODELS… screen lists what Hugging Face's mlx-community has, with each model's size and whether it fits this Mac. The registry's models come first when they fit. None is checked to begin with, and the checked ones download at the end of the run. `shawn llm pull mlx-community/<name>` downloads one that is not in the registry. A model added either way goes in `~/.config/shawn/llm.yaml`, which stays on that Mac, and so does a change for one Mac, such as a shorter context on a Mac mini. The [manual](installer/README.md#local-models) has the details.
 
 ## Fan art
 

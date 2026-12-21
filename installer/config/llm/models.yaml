@@ -13,12 +13,29 @@
 # Per-Mac changes and models picked in the app go in ~/.config/shawn/llm.yaml, which has the same layout.
 # installer/README.md#local-models explains the rest.
 
-# Sized for a Mac Studio.
+# Sized for the Mac Studio: an M2 Ultra with 64 GB of memory, of which macOS lets the GPU use 48 GB (51.5 billion
+# bytes), and a 1 TB disk. The models tagged studio fit there with all 131,072 tokens of context. On a Mac with less
+# memory, 'shawn llm serve' lowers the context to what fits, and 'shawn llm list' says which models are too big.
 defaults:
   context: 131072
   max_output: 16384
 
 models:
+  # For the Mac Studio. Each is 30 to 38 GB on disk and, with a full context, needs about 80% of the GPU's 48 GB.
+  qwen3.6-35b-a3b:
+    hf: mlx-community/Qwen3.6-35B-A3B-8bit
+    tags: [studio]
+    notes: a mixture of experts that uses 3B of its 35B parameters per token, so it is quick
+  qwen3.8-27b:
+    hf: mlx-community/Qwen3.8-27B-8bit
+    tags: [studio]
+    notes: dense, so it uses all 27B parameters per token and is the slowest of the three
+  glm-4.7-flash:
+    hf: mlx-community/GLM-4.7-Flash-8bit
+    tags: [studio]
+    notes: a mixture of experts that uses 3B of its 30B parameters per token
+
+  # Smaller ones.
   gemma-e4b:
     backend: lmstudio
     lmstudio: google/gemma-4-e4b
