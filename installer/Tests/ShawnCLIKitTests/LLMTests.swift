@@ -71,7 +71,7 @@ final class FakeLocalHTTP: LocalHTTP, @unchecked Sendable {
     func send(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval) async -> (status: Int, body: Data)? {
         let key = "\(url.port ?? 0)\(url.path)"
         let answer: (Int, String)? = lock.withLock {
-            log.append("\(method) \(key)" + (body.map { " " + String(decoding: $0, as: UTF8.self) } ?? ""))
+            log.append("\(method) \(key)" + (url.query.map { "?" + $0 } ?? "") + (body.map { " " + String(decoding: $0, as: UTF8.self) } ?? ""))
             return answers[key]
         }
         return answer.map { ($0.0, Data($0.1.utf8)) }
@@ -133,6 +133,13 @@ final class LLMTests: XCTestCase {
         func served() -> [ServedModel] { LLMFiles(environment: harness.context.environment).loadServed() }
 
         func run(_ arguments: [String]) async -> Int32 { await harness.run(["--no-update", "llm"] + arguments) }
+
+        /// Runs `shawn llm …` and returns only what this run printed.
+        func fresh(_ arguments: [String]) async -> (code: Int32, out: String, err: String) {
+            let out = harness.out.plain.count, err = harness.err.plain.count
+            let code = await run(arguments)
+            return (code, String(harness.out.plain.dropFirst(out)), String(harness.err.plain.dropFirst(err)))
+        }
     }
 
     private func makeSetup(gpuLimit: Int64 = 48 * gigabyte, catalog: FakeCatalog = FakeCatalog(), local: String? = nil, mlx: Bool = true) -> Setup {
@@ -363,7 +370,7 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(code, ExitCode.usage)
         code = await setup.run(["serve", "cluster"])
         XCTAssertEqual(code, ExitCode.failure)
-        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm serve: cluster needs a cluster, and shawn cannot start one yet\n"), setup.err)
+        XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm serve: cluster runs on exo. 'shawn llm cluster serve cluster' loads it\n"), setup.err)
         code = await setup.run(["serve", "small", "--backend", "lmstudio"])
         XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm serve: small has no name for LM Studio. Add lmstudio: <its key from 'lms ls'> to its entry\n"), setup.err)
     }
@@ -631,11 +638,13 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(setup.file("dotfiles/opencode.json"), "{}\n")
     }
 
-    func testUseRefusesExoModelsForNow() async {
+    func testUsePointsAtExoForAModelExoHasNotLoaded() async {
         let setup = makeSetup()
-        let code = await setup.run(["use", "cluster"])
-        XCTAssertEqual(code, ExitCode.failure)
-        XCTAssertEqual(setup.err, "✗ shawn llm use: cluster runs on exo, and 'shawn llm use' does not set up exo models yet\n")
+        let code = await setup.run(["use", "cluster", "--agent", "pi", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertTrue(setup.out.hasPrefix("· cluster is not running. 'shawn llm cluster serve cluster' loads it on exo\n"), setup.out)
+        XCTAssertTrue(setup.out.contains(#"+      "baseUrl": "http://127.0.0.1:52415/v1","#), setup.out)
+        XCTAssertTrue(setup.out.contains(#"+          "id": "mlx-community/Huge","#), setup.out)
     }
 
     func testASmallContextLowersOpenCodesKeepUntilALargerOneIsInUse() async {
@@ -735,7 +744,7 @@ final class LLMTests: XCTestCase {
 
     func testChatOpensExosDashboardWhenExoRuns() async {
         let setup = makeSetup()
-        setup.http.answer("52415/node_id", #"{"node_id":"abc"}"#)
+        setup.http.answer("52415/node_id", #""abc""#)
         let code = await setup.run(["chat", "--dry-run"])
         XCTAssertEqual(code, 0, setup.err)
         XCTAssertEqual(setup.out, "[dry-run] would open exo's dashboard, http://localhost:52415/\n")
@@ -754,5 +763,195 @@ final class LLMTests: XCTestCase {
         let dry = await setup.run(["chat", "--dry-run", "--no-open"])
         XCTAssertEqual(dry, 0, setup.err)
         XCTAssertTrue(setup.out.hasSuffix("[dry-run] would serve a chat page for small on 127.0.0.1, a free port, and print it\n"), setup.out)
+    }
+
+    // MARK: cluster
+
+    private func exoInstalled(_ setup: Setup, version: String = "1.0.71") {
+        setup.harness.sandbox.directory.write("Applications/EXO.app/Contents/Info.plist", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>\(version)</string></dict></plist>
+        """)
+    }
+
+    private func thunderbolt(_ setup: Setup, speed: Int, rdma: String) {
+        setup.harness.launcher.respond("SPThunderboltDataType", stdout: #"{"SPThunderboltDataType":[{"receptacle_1_tag":{"current_speed_key":"Up to \#(speed) Gb/s"}}]}"#)
+        setup.harness.launcher.respond("rdma_ctl", stdout: rdma + "\n")
+    }
+
+    private func exoRuns(_ setup: Setup, _ state: Data, node: String = "n1") {
+        setup.http.answer("52415/node_id", "\"\(node)\"")
+        setup.http.answer("52415/state", String(decoding: state, as: UTF8.self))
+        setup.processes.listening.insert(52415)
+    }
+
+    func testClusterInitWithoutExoExplainsWhatOneMacNeeds() async {
+        let setup = makeSetup(gpuLimit: 19 * Self.gigabyte)
+        thunderbolt(setup, speed: 40, rdma: "disabled")
+        let code = await setup.run(["cluster", "init", "--dry-run"])
+        XCTAssertEqual(code, ExitCode.failure)
+        XCTAssertEqual(setup.out, """
+        This Mac
+          ✓ chip          Apple M3 Ultra (Mac15,14)
+          ✓ memory        64 GB, of which the GPU can use 19.0 GB
+          · Thunderbolt   40 Gb/s, not Thunderbolt 5, so no RDMA
+          · RDMA          disabled
+          ✗ exo           not installed. 'shawn llm setup --exo' installs it
+
+        With one Mac, a cluster helps only with a model too large for it. This Mac's GPU can use 19.0 GB.
+        A model that fits runs faster here alone, with 'shawn llm serve', because exo passes data between the Macs for every token.
+        Too large for this Mac in the registry: cluster.
+
+        RDMA
+          This Mac's Thunderbolt runs at 40 Gb/s. RDMA needs Thunderbolt 5 on every Mac, so this one clusters over TCP:
+          it works, with more delay between the Macs.
+
+        """)
+        XCTAssertFalse(setup.calls.contains { $0.contains("open") }, "\(setup.calls)")
+    }
+
+    func testClusterInitOpensExoAndPrintsTheRDMASteps() async {
+        final class Desktop: DesktopActions, @unchecked Sendable {
+            let http: FakeLocalHTTP
+            var opened: [URL] = []
+            init(http: FakeLocalHTTP) { self.http = http }
+            func open(_ url: URL) {
+                opened.append(url)
+                http.answer("52415/node_id", "\"n1\"")
+                http.answer("52415/state", String(decoding: ExoFixture.state(nodes: ["n1": ExoFixture.node("studio", chip: "Apple M3 Ultra", memoryGB: 512, rdma: false)]), as: UTF8.self))
+            }
+            func copy(_ text: String) {}
+        }
+        let setup = makeSetup()
+        let desktop = Desktop(http: setup.http)
+        setup.harness.context.services.desktop = desktop
+        exoInstalled(setup)
+        thunderbolt(setup, speed: 120, rdma: "disabled")
+
+        let dry = await setup.fresh(["cluster", "init", "--dry-run"])
+        XCTAssertEqual(dry.code, 0, dry.err)
+        XCTAssertTrue(dry.out.contains("[dry-run] would open EXO and wait for it to answer on port 52415\n"), dry.out)
+        XCTAssertEqual(desktop.opened, [])
+
+        let (code, out, err) = await setup.fresh(["cluster", "init"])
+        XCTAssertEqual(code, 0, err)
+        XCTAssertEqual(desktop.opened.map(\.lastPathComponent), ["EXO.app"])
+        for line in [
+            "  ✓ Thunderbolt   120 Gb/s, Thunderbolt 5\n",
+            "  ✓ exo           version 1.0.71\n",
+            "  ✓ exo           running, dashboard at http://localhost:52415/\n",
+            "With one Mac, a cluster helps only with a model too large for it.",
+            "  2. Use the same exo on every Mac: this one runs 1.0.71. A Mac on another version does not join.\n",
+            "    5. Type rdma_ctl enable and press Return.\n",
+            "  · on a Mac Studio, leave the Thunderbolt 5 port next to the Ethernet port free: RDMA does not work on it\n",
+        ] {
+            XCTAssertTrue(out.contains(line), "missing \(line) in\n\(out)")
+        }
+    }
+
+    func testClusterStatusListsTheMacsAndWhatEachLacks() async {
+        let setup = makeSetup()
+        exoInstalled(setup)
+        exoRuns(setup, ExoFixture.state(
+            nodes: ["n1": ExoFixture.node("studio", chip: "Apple M3 Ultra", memoryGB: 512),
+                    "n2": ExoFixture.node("mini", chip: "Apple M4 Pro", memoryGB: 64, os: "26.3", build: "25D10", speed: "Up to 80 Gb/s", rdma: false)],
+            links: [["n1", "n2", "tcp"]],
+            instances: [("i1", "mlx-community/Huge", "MlxRingInstance", ["n1": "Ready", "n2": "Loading"])]))
+        let code = await setup.run(["cluster", "status"])
+        XCTAssertEqual(code, 0, setup.err)
+        XCTAssertEqual(setup.out, """
+        MAC                 CHIP                         MEMORY   MACOS          THUNDERBOLT   RDMA
+        studio (this Mac)   Mac Studio, Apple M3 Ultra   512 GB   26.2 (25C56)   120 Gb/s      on
+        mini                Mac Studio, Apple M4 Pro     64 GB    26.3 (25D10)   80 Gb/s       off
+        exo 1.0.71 on this Mac · 1 link between the Macs, 0 over RDMA
+
+          · version       This exo does not list Macs on other versions. Every Mac needs exo 1.0.71; one on another version stays out of this table
+          ! macOS         The Macs run different builds (26.2 25C56 on studio; 26.3 25D10 on mini). RDMA needs the same build on all of them, betas included
+          · RDMA          mini has Thunderbolt 5 with RDMA off. 'shawn llm cluster init' on it says how to turn it on
+
+          · cluster       loading on 2 Macs: studio ready, mini loading
+
+        """)
+    }
+
+    func testClusterServeRefusesASecondCopyThenPlacesTheModel() async {
+        let setup = makeSetup()
+        let state = ExoFixture.state(nodes: ["n1": ExoFixture.node("studio", chip: "Apple M3 Ultra", memoryGB: 512),
+                                             "n2": ExoFixture.node("studio2", chip: "Apple M3 Ultra", memoryGB: 512)],
+                                     links: [["n1", "n2", "rdma"]])
+        exoRuns(setup, state)
+        setup.processes.add(77, "/opt/homebrew/bin/python3 /opt/homebrew/bin/mlx_lm.server --model mlx-community/Huge --port 8080", memory: 20 * Self.gigabyte)
+        let twice = await setup.run(["cluster", "serve", "cluster"])
+        XCTAssertEqual(twice, ExitCode.failure)
+        XCTAssertEqual(setup.err, "✗ shawn llm cluster serve: mlx_lm.server already has cluster loaded and holds 20.0 GB. A second copy on exo would take as much memory again. Stop the first one: shawn llm stop cluster\n")
+
+        _ = setup.processes.signal(77, SIGTERM)
+        // Tensor first, over RDMA, then layers; exo turns both down here.
+        setup.http.answer("52415/instance/placement", status: 400, #"{"detail":"Insufficient memory"}"#)
+        let refused = await setup.fresh(["cluster", "serve", "cluster", "--nodes", "2", "--dry-run"])
+        XCTAssertEqual(refused.code, ExitCode.failure)
+        XCTAssertEqual(refused.err, "✗ shawn llm cluster serve: exo cannot place cluster: Insufficient memory\n")
+        XCTAssertEqual(setup.http.requests.filter { $0.hasPrefix("GET 52415/instance") }, [
+            "GET 52415/instance/placement?model_id=mlx-community/Huge&sharding=Tensor&instance_meta=MlxJaccl&min_nodes=2",
+            "GET 52415/instance/placement?model_id=mlx-community/Huge&sharding=Pipeline&instance_meta=MlxJaccl&min_nodes=2",
+        ])
+
+        setup.http.answer("52415/instance/placement", "{}")
+        setup.http.answer("52415/place_instance", #"{"message":"Command received."}"#)
+        let tooMany = await setup.fresh(["cluster", "serve", "cluster", "--nodes", "3", "--dry-run"])
+        XCTAssertEqual(tooMany.code, ExitCode.failure)
+        XCTAssertEqual(tooMany.err, "✗ shawn llm cluster serve: --nodes 3, but the cluster has 2 Macs. 'shawn llm cluster status' lists them\n")
+
+        let dry = await setup.fresh(["cluster", "serve", "cluster", "--nodes", "2", "--dry-run"])
+        XCTAssertEqual(dry.code, 0, dry.err)
+        XCTAssertEqual(dry.out, """
+        [dry-run] would ask exo to load cluster, mlx-community/Huge, on at least 2 Macs, split by tensor, over RDMA
+          exo would download to each Mac that does not have it
+
+        """)
+        XCTAssertFalse(setup.http.requests.contains { $0.hasPrefix("POST") })
+
+        let (code, out, err) = await setup.fresh(["cluster", "serve", "cluster", "--nodes", "2"])
+        XCTAssertEqual(code, 0, err)
+        XCTAssertEqual(setup.http.requests.last, #"POST 52415/place_instance {"instance_meta":"MlxJaccl","min_nodes":2,"model_id":"mlx-community\/Huge","sharding":"Tensor"}"#)
+        XCTAssertEqual(out, """
+        ✓ exo is loading cluster, split by tensor, over RDMA
+          It first downloads to each Mac that does not have it. 'shawn llm cluster status' and http://localhost:52415/ show how far it is.
+          Once it is ready: shawn llm use cluster
+
+        """)
+        XCTAssertEqual(setup.served().map { "\($0.alias) \($0.backend) \($0.apiModel) \($0.port)" }, ["cluster exo mlx-community/Huge 52415"])
+    }
+
+    func testAModelOnExoShowsUpEverywhereAndStops() async {
+        let setup = makeSetup()
+        let state = ExoFixture.state(nodes: ["n1": ExoFixture.node("studio", chip: "Apple M3 Ultra", memoryGB: 512)],
+                                     instances: [("i1", "mlx-community/Huge", "MlxRingInstance", ["n1": "Ready"])])
+        exoRuns(setup, state)
+
+        let status = await setup.fresh(["status"])
+        XCTAssertTrue(status.out.hasPrefix("""
+        MODEL     BACKEND   PORT    CONTEXT   MEMORY   STARTED
+        cluster   exo       52415   262,144   ?        not by shawn
+        """), status.out)
+        XCTAssertTrue(status.out.contains("cluster: http://127.0.0.1:52415/v1, model \"mlx-community/Huge\"\n"), status.out)
+        XCTAssertTrue(status.out.hasSuffix("exo spreads its models over the Macs in the cluster. 'shawn llm cluster status' shows them.\n"), status.out)
+
+        let use = await setup.fresh(["use", "cluster", "--agent", "opencode", "--dry-run"])
+        XCTAssertEqual(use.code, 0, use.err)
+        XCTAssertTrue(use.out.contains(#""baseURL": "http://127.0.0.1:52415/v1""#), use.out)
+        XCTAssertTrue(use.out.contains(#""modelID": "mlx-community/Huge""#), use.out)
+
+        let dry = await setup.fresh(["stop", "cluster", "--dry-run"])
+        XCTAssertEqual(dry.code, 0, dry.err)
+        XCTAssertEqual(dry.out, "[dry-run] would ask exo to unload cluster (instance i1)\n")
+        setup.http.answer("52415/instance/i1", #"{"message":"Command received."}"#)
+        let stop = await setup.fresh(["stop", "cluster"])
+        XCTAssertEqual(stop.code, 0, stop.err)
+        XCTAssertEqual(setup.http.requests.last, "DELETE 52415/instance/i1")
+
+        let serve = await setup.fresh(["serve", "cluster"])
+        XCTAssertEqual(serve.code, ExitCode.failure)
+        XCTAssertEqual(serve.err, "✗ shawn llm serve: cluster runs on exo. 'shawn llm cluster serve cluster' loads it\n")
     }
 }

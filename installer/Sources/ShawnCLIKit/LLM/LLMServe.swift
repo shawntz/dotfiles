@@ -54,7 +54,7 @@ struct LLMServeCommand: BuiltinCommand {
             backend = chosen
         }
         guard backend != .exo else {
-            context.fail("shawn \(name): \(entry.alias) needs a cluster, and shawn cannot start one yet")
+            context.fail("shawn \(name): \(entry.alias) runs on exo. 'shawn llm cluster serve \(entry.alias)' loads it")
             return ExitCode.failure
         }
         guard entry.name(for: backend) != nil else {

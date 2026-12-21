@@ -19,8 +19,7 @@ struct LLMChatCommand: BuiltinCommand {
         OptionSpec("dry-run", short: "n", "Show what would happen; serve nothing"),
     ]
 
-    /// exo's API and dashboard.
-    static let exoDashboard = URL(string: "http://localhost:52415/")!
+    static let exoDashboard = URL(string: ExoAPI.dashboard)!
 
     func run(_ arguments: [String], context: CLIContext) async -> Int32 {
         let (parsed, code) = parse(arguments, context: context)
@@ -41,8 +40,7 @@ struct LLMChatCommand: BuiltinCommand {
         let dryRun = parsed.has("dry-run")
         let runtime = LLMRuntime(context: context)
 
-        if parsed.positionals.isEmpty, let url = URL(string: "http://127.0.0.1:52415/node_id"),
-           await context.services.localHTTP.get(url, timeout: 1)?.status == 200 {
+        if parsed.positionals.isEmpty, await ExoAPI(http: context.services.localHTTP).nodeID(timeout: 1) != nil {
             if dryRun {
                 context.out.line("\(LLMText.dryRun) would open exo's dashboard, \(Self.exoDashboard.absoluteString)")
             } else {

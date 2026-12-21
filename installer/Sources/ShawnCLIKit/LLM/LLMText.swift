@@ -43,4 +43,9 @@ enum LLMText {
     }
 
     static let dryRun = "[dry-run]"
+
+    /// "1 Mac", "3 Macs".
+    static func count(_ number: Int, _ noun: String) -> String {
+        "\(number) \(noun)\(number == 1 ? "" : "s")"
+    }
 }
