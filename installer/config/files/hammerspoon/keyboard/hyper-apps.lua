@@ -15,5 +15,5 @@ return {
   { "s", "com.tinyspeck.slackmacgap" },  -- Slack, by bundle ID
   { "w", "Google Chrome" },              -- Web
   { "x", "X" },                          -- the X web app (x.com)
-  { "return", "dev.herdr.app" },         -- Herdr, the terminal
+  { "return", "com.superlogical.rex" },  -- Rex, the terminal
 }

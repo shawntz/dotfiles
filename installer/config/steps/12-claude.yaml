@@ -2,7 +2,7 @@
 #
 # The two files under config/files/claude/ are merged into
 # ~/.claude/settings.json: keys they list are set, everything else already in
-# that file is kept (hooks other tools added, such as Herdr's from 11-terminal,
+# that file is kept (hooks other tools added, such as Rex's from 11-terminal,
 # and settings only one Mac needs). Edit those files to change a setting; to
 # add a plugin, add a line:
 #
