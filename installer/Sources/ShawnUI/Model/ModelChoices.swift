@@ -27,7 +27,8 @@ enum ModelList: Equatable {
 enum ModelChoices {
     static let stepID = "local-models"
 
-    /// The models worth offering, best first, and how many were left out.
+    /// The models worth offering, best first, and how many were left out. The registry's models come first when they
+    /// fit this Mac, as somebody picked them for it; the rest keep their order.
     static func choices(from models: [HubModel], support: MLXSupport?, machine: MachineProfile, cache: HubCache,
                         registry: ModelRegistry) -> (shown: [ModelChoice], hidden: Int) {
         var shown: [ModelChoice] = []
@@ -44,7 +45,24 @@ enum ModelChoices {
             shown.append(ModelChoice(model: model, fit: fit, isDownloaded: cache.model(model.id)?.isComplete == true,
                                      alias: registry.model(repository: model.id)?.alias))
         }
-        return (shown, hidden)
+        let isSuggested = { (choice: ModelChoice) in choice.alias != nil && choice.fit != .tooBig }
+        return (shown.filter(isSuggested) + shown.filter { !isSuggested($0) }, hidden)
+    }
+
+    /// The registry's mlx-community models that `listed` leaves out, as the catalog describes them. The full list
+    /// holds only the most downloaded models, and the registry's picks for this Mac should show without a search.
+    static func registryModels(missingFrom listed: [HubModel], registry: ModelRegistry, catalog: any ModelCatalog) async -> [HubModel] {
+        var have = Set(listed.map { $0.id.lowercased() })
+        var found: [HubModel] = []
+        let owner = HuggingFaceCatalog.organization.lowercased() + "/"
+        for entry in registry.models where !entry.isClusterOnly {
+            guard let repository = entry.hf?.lowercased(), repository.hasPrefix(owner), !have.contains(repository) else { continue }
+            let matches = (try? await catalog.models(matching: String(repository.dropFirst(owner.count)))) ?? []
+            guard let model = matches.first(where: { $0.id.lowercased() == repository }) else { continue }
+            found.append(model)
+            have.insert(repository)
+        }
+        return found
     }
 
     /// The last step of the plan: one download per picked model. Without picks it has no items, and the plan drops it.

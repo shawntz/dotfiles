@@ -17,8 +17,8 @@ struct SimulationCatalog: ModelCatalog {
     /// Everything in the list except Qwen4, which shows how a model mlx-lm cannot run yet is left out.
     static let support = MLXSupport(types: ["qwen3", "qwen3_5", "qwen3_5_moe", "gpt_oss", "mistral3", "kimi_k25", "llama"])
 
-    /// A Mac Studio, which the installer is mostly for.
-    static let machine = MachineProfile(chip: "Apple M3 Ultra", model: "Mac15,14", memoryBytes: 96 << 30, gpuLimitBytes: 77_309_411_328)
+    /// The Mac Studio the installer is mostly for: an M2 Ultra with 64 GB, of which the GPU can use 48 GB.
+    static let machine = MachineProfile(chip: "Apple M2 Ultra", model: "Mac14,14", memoryBytes: 64 << 30, gpuLimitBytes: 48 << 30)
 
     func models(matching query: String) async throws -> [HubModel] {
         let query = query.trimmingCharacters(in: .whitespaces).lowercased()

@@ -46,9 +46,17 @@ items:
   # ── Local models ───────────────────────────────────────────────────────
   # Pi is a coding agent that works with any provider, local models
   # included. OpenCode, mlx-lm and LM Studio are in the packages and apps
-  # steps, and `shawn llm` serves the models. Quoted: YAML reserves a
-  # leading @.
-  - npm: "@earendil-works/pi-coding-agent"
+  # steps, and `shawn llm` serves the models.
+  #
+  # Pi's own installer, as docs.pi.dev/latest/quickstart gives it. It pins
+  # every dependency, keeps Pi in ~/.pi/agent and links pi into the first
+  # of ~/.local/bin, ~/bin and Homebrew's bin on PATH, so PATH starts with
+  # ~/.local/bin. It needs Node.js 22.19 or newer, from the packages step.
+  # With no terminal it asks nothing and leaves ~/.zshrc alone. It replaces
+  # a Pi that npm installed. `pi update` updates it.
+  - script: Pi
+    creates: ~/.pi/agent/bin/pi
+    run: curl -fsSL https://pi.dev/install.sh | PATH="$HOME/.local/bin:{{brew_prefix}}/bin:/usr/bin:/bin:/usr/sbin:/sbin" sh
 
   # ── Sign in (only you can do these) ────────────────────────────────────
   - manual: Sign in to Claude Code

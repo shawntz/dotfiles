@@ -1,3 +1,4 @@
+import ActionsPackages
 import Darwin
 import Foundation
 import ShawnCore
@@ -142,6 +143,13 @@ final class LLMTests: XCTestCase {
         }
     }
 
+    /// The fake kinds, and the real script kind, which `setup` installs Pi with. Only dry runs reach it here.
+    private static var kinds: ActionRegistry {
+        var registry = FakeKinds.registry()
+        for descriptor in PackageActions.descriptors where descriptor.kind == "script" { registry.register(descriptor) }
+        return registry
+    }
+
     private func makeSetup(gpuLimit: Int64 = 48 * gigabyte, catalog: FakeCatalog = FakeCatalog(), local: String? = nil, mlx: Bool = true) -> Setup {
         let sandbox = Sandbox()
         let root = makeConfig(in: sandbox.directory, steps: [:])
@@ -150,7 +158,7 @@ final class LLMTests: XCTestCase {
         if mlx { sandbox.shim("mlx_lm.server", "exit 0") }
         let processes = FakeProcesses(), http = FakeLocalHTTP()
         let machine = MachineProfile(chip: "Apple M3 Ultra", model: "Mac15,14", memoryBytes: 64 << 30, gpuLimitBytes: gpuLimit)
-        let harness = Harness(sandbox: sandbox, config: root) {
+        let harness = Harness(sandbox: sandbox, registry: Self.kinds, config: root) {
             $0.processes = processes
             $0.localHTTP = http
             $0.modelCatalog = catalog
@@ -522,6 +530,63 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(code, ExitCode.failure)
         XCTAssertTrue(setup.err.hasSuffix("✗ shawn llm setup: not installing mlx-lm, LM Studio, OpenCode, Node.js, Pi without asking. Run it in a terminal, or add --yes\n"), setup.err)
         XCTAssertFalse(setup.calls.contains { $0.contains("brew") || $0.contains("npm") })
+    }
+
+    func testSetupInstallsPiWithItsOwnInstaller() async {
+        let setup = makeSetup()
+        let code = await setup.run(["setup", "--dry-run"])
+        XCTAssertEqual(code, 0, setup.err)
+        let brew = setup.harness.context.environment.brewPrefix.path
+        XCTAssertTrue(setup.out.contains(#"[dry-run] $ curl -fsSL https://pi.dev/install.sh | PATH="$HOME/.local/bin:\#(brew)/bin:/usr/bin:/bin:/usr/sbin:/sbin" sh"#), setup.out)
+        XCTAssertFalse(setup.out.contains("npm install"), setup.out)
+        XCTAssertFalse(setup.calls.contains { $0.contains("curl") || $0.contains("npm") })
+    }
+
+    /// The AI step of the config and `shawn llm setup` run the same installer, so either one leaves the other nothing to do.
+    func testSetupAndTheAIStepInstallPiTheSameWay() throws {
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let step = try String(contentsOf: repository.appendingPathComponent("config/steps/05-ai.yaml"), encoding: .utf8)
+        XCTAssertTrue(step.contains("  - script: Pi\n    creates: \(LLMProgram.piLauncher)\n    run: \(LLMProgram.piInstaller)\n"), step)
+    }
+
+    func testDoctorFindsPiInTheFolderItsInstallerUses() async {
+        let setup = makeSetup()
+        let directory = setup.harness.sandbox.directory
+        directory.write("home/.pi/agent/install/current-version", "1.4.2\n")
+        directory.write("home/.pi/agent/install/releases/1.4.2/node_modules/@earendil-works/pi-coding-agent/package.json", #"{"version":"1.4.2"}"#)
+        _ = await setup.run(["doctor"])
+        XCTAssertTrue(setup.out.contains("  ✓ Pi            1.4.2 · coding agent\n"), setup.out)
+    }
+
+    // MARK: the registry in this repository
+
+    /// The models tagged studio get all of their context on the Mac Studio, an M2 Ultra with 64 GB of which the GPU
+    /// can use 48 GB. The sizes and shapes are what Hugging Face had on 2026-12-20.
+    func testTheStudioModelsFitTheMacStudioWithAFullContext() throws {
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let registry = ModelRegistry.parse(try String(contentsOf: repository.appendingPathComponent("config/llm/models.yaml"), encoding: .utf8))
+        XCTAssertTrue(registry.issues.isEmpty, "\(registry.issues)")
+        // Qwen3.5 and later keep a context in every fourth layer only.
+        func qwen(_ type: String, layers: Int, heads: Int, keyValueHeads: Int) -> String {
+            let kinds = (0..<layers).map { $0 % 4 == 3 ? #""full_attention""# : #""linear_attention""# }.joined(separator: ",")
+            return #"{"model_type":"\#(type)","text_config":{"num_hidden_layers":\#(layers),"num_attention_heads":\#(heads),"num_key_value_heads":\#(keyValueHeads),"head_dim":256,"max_position_embeddings":262144,"layer_types":[\#(kinds)]}}"#
+        }
+        let known: [String: (bytes: Int64, config: String)] = [
+            "mlx-community/Qwen3.6-35B-A3B-8bit": (37_721_618_757, qwen("qwen3_5_moe", layers: 40, heads: 16, keyValueHeads: 2)),
+            "mlx-community/Qwen3.8-27B-8bit": (29_501_436_760, qwen("qwen3_5", layers: 64, heads: 24, keyValueHeads: 4)),
+            "mlx-community/GLM-4.7-Flash-8bit": (31_821_178_521, #"{"model_type":"glm4_moe_lite","num_hidden_layers":47,"num_attention_heads":20,"num_key_value_heads":20,"hidden_size":2048,"max_position_embeddings":202752,"kv_lora_rank":512,"qk_rope_head_dim":64}"#),
+        ]
+        let studio = registry.models.filter { $0.tags.contains("studio") }
+        XCTAssertEqual(Set(studio.compactMap(\.hf)), Set(known.keys))
+        let gpu: Int64 = 48 << 30
+        for entry in studio {
+            let (bytes, config) = try XCTUnwrap(known[entry.hf ?? ""])
+            let shape = try XCTUnwrap(ModelShape.parse(Data(config.utf8)))
+            let choice = ContextPlanner.choose(wanted: entry.context, weights: bytes, shape: shape, gpuLimit: gpu)
+            XCTAssertEqual(choice.tokens, 131_072, entry.alias)
+            XCTAssertNil(choice.limit, entry.alias)
+            XCTAssertEqual(MemoryEstimate(weights: bytes, shape: shape, tokens: choice.tokens).fit(limit: gpu), .fits, entry.alias)
+        }
     }
 
     func testThunderboltSpeedComesFromTheFastestPort() {

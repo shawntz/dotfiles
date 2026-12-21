@@ -54,6 +54,9 @@ upgrade:                    # `shawn upgrade` runs these in order, in your termi
   - name: Grok
     run: grok update
     if: command -v grok >/dev/null
+  - name: Pi                  # only the copy Pi's own installer made; npm globals, below, updates one npm installed
+    run: '"$HOME/.pi/agent/bin/pi" update'
+    if: test -f "$HOME/.pi/agent/install/managed-install.json"
   - name: Agent skills
     run: |
       # Older WorkOS installs left an unquoted colon in this description.

@@ -494,13 +494,13 @@ models:
     notes: free text that 'shawn llm list' shows
 ```
 
-`backend` is `mlx`, `lmstudio` or `exo`. A model tagged `cluster-only` is one that needs several Macs, and `list` says so instead of "too big". `~/.config/shawn/llm.yaml` has the same layout. Its entries add models, or change fields of the repository's models, on that Mac only. Git never sees it. The installer's Local models screen and `shawn llm pull <owner/name>` add the models they download to it. A released installer never reads `llm/`, so the registry can change without a release.
+`backend` is `mlx`, `lmstudio` or `exo`. A model tagged `cluster-only` is one that needs several Macs, and `list` says so instead of "too big". The repository's registry is sized for a Mac Studio with an M2 Ultra and 64 GB, whose GPU may use 48 GB. The models tagged `studio` fit there with all 131,072 tokens, and a test checks that against their sizes and `config.json` files. The installer's Local models screen lists the registry's models first when they fit the Mac, and asks Hugging Face for any that its list of the most downloaded leaves out. `~/.config/shawn/llm.yaml` has the same layout. Its entries add models, or change fields of the repository's models, on that Mac only. Git never sees it. The installer's Local models screen and `shawn llm pull <owner/name>` add the models they download to it. A released installer never reads `llm/`, so the registry can change without a release.
 
 ### The commands
 
 | command | what it does |
 |---|---|
-| `shawn llm setup [--exo] [--yes] [--dry-run]` | Prints this Mac's chip, memory, macOS, Thunderbolt speed and RDMA state, and which programs are installed. Then it asks before it installs the missing ones with the installer's engine. exo, which only clusters need, comes with `--exo`. It downloads no models. |
+| `shawn llm setup [--exo] [--yes] [--dry-run]` | Prints this Mac's chip, memory, macOS, Thunderbolt speed and RDMA state, and which programs are installed. Then it asks before it installs the missing ones with the installer's engine. Pi comes from its own installer, `pi.dev/install.sh`, run as the AI step runs it, so either one leaves the other nothing to do. exo, which only clusters need, comes with `--exo`. It downloads no models. |
 | `shawn llm doctor` | The same report plus the registry's mistakes and what is running, without changing anything. Exits 1 when something is missing or a model is loaded twice. |
 | `shawn llm list [--names]` | Every model with its size, the context `serve` would use with nothing else loaded, whether it is downloaded and whether it fits. It asks Hugging Face once for the size of a model that is not downloaded and keeps the answer in `~/.shawn/llm/sizes.json`. `--names` prints only the aliases, for completion. |
 | `shawn llm pull <alias\|owner/name> [--backend mlx\|lmstudio] [--dry-run]` | Downloads with `hf`, which comes with mlx-lm, into Hugging Face's cache, or with `lms get` for LM Studio. It refuses a model whose type the installed mlx-lm cannot run, and warns about one that cannot fit. A download that was cut short picks up where it stopped. |

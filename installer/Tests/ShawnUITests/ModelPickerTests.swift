@@ -80,6 +80,56 @@ final class ModelPickerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: ModelRegistry.localFile(environment: model.environment).path))
     }
 
+    func testTheRegistrysModelsComeFirstUnlessTheyAreTooBig() {
+        let registry = ModelRegistry.parse("""
+        models:
+          coder:
+            hf: mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit
+          huge:
+            hf: mlx-community/Kimi-K2.5
+        """)
+        let directory = makeTempDirectory()
+        let shown = ModelChoices.choices(from: SimulationCatalog.models, support: SimulationCatalog.support, machine: SimulationCatalog.machine,
+                                         cache: HubCache(root: directory.url), registry: registry).shown
+        XCTAssertEqual(shown.map(\.model.name), ["KAT-Coder-V2.5-Dev-OptiQ-4bit", "Qwen3.8-27B-4bit", "gpt-oss-20b-MXFP4-Q8",
+                                                 "Devstral-Small-2-24B-4bit", "Qwen3-4B-4bit", "Kimi-K2.5"], "Kimi is too big, so it keeps its place")
+    }
+
+    /// The full list has only the most downloaded models. The registry's are added to it, so they show without a search.
+    func testTheFullListAlsoHasTheRegistrysModels() async throws {
+        struct Shorter: ModelCatalog {
+            func models(matching query: String) async throws -> [HubModel] {
+                let all = try await SimulationCatalog().models(matching: query)
+                return query.isEmpty ? all.filter { !$0.id.hasSuffix("Qwen3.8-27B-4bit") } : all
+            }
+            func size(of repository: String) async throws -> Int64 { try await SimulationCatalog().size(of: repository) }
+            func shape(of repository: String) async throws -> ModelShape? { nil }
+            func supportedModels() async -> MLXSupport? { SimulationCatalog.support }
+        }
+        let (model, _) = try simulation()
+        model.modelCatalog = Shorter()
+        model.showModels()
+        await model.searchModels("")
+        guard case .loaded(let choices, _) = model.modelList else { return XCTFail("\(model.modelList)") }
+        XCTAssertEqual(choices.first?.model.id, "mlx-community/Qwen3.8-27B-4bit")
+        XCTAssertEqual(choices.first?.alias, "qwen-27b")
+        XCTAssertTrue(model.pickedModels.isEmpty, "listed first, but not checked")
+
+        let registry = ModelRegistry.parse("""
+        models:
+          huge:
+            backend: exo
+            hf: mlx-community/Kimi-K2.5
+            tags: [cluster-only]
+          elsewhere:
+            hf: lmstudio-community/Other-4bit
+          missing:
+            hf: mlx-community/Not-There
+        """)
+        let found = await ModelChoices.registryModels(missingFrom: [], registry: registry, catalog: Shorter())
+        XCTAssertEqual(found, [], "not for clusters, not from another owner, and not one Hugging Face lacks")
+    }
+
     func testAConfigWithoutTheRegistryHasNoModelScreen() throws {
         let (model, _) = try makeModel()
         model.modelCatalog = SimulationCatalog()

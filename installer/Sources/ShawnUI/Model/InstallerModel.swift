@@ -421,7 +421,10 @@ final class InstallerModel {
             modelSupport = await catalog.supportedModels()
         }
         do {
-            let found = try await catalog.models(matching: query)
+            var found = try await catalog.models(matching: query)
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let registry = modelRegistry {
+                found += await ModelChoices.registryModels(missingFrom: found, registry: registry, catalog: catalog)
+            }
             // A newer search has started; its answer is the one to show.
             guard !Task.isCancelled else { return }
             showModels(found, support: modelSupport)

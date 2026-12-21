@@ -31,8 +31,18 @@ struct LLMProgram: Sendable {
         LLMProgram(name: "Node.js", purpose: "runs Pi", item: [("brew", .string("node"))]) { context in
             ToolLocator.find("node", environment: context.environment).map(homebrew)
         },
-        LLMProgram(name: "Pi", purpose: "coding agent", item: [("npm", .string(piPackage))]) { context in
-            // Other programs are called `pi` too, so look for the package.
+        LLMProgram(name: "Pi", purpose: "coding agent",
+                   item: [("script", .string("Pi")), ("creates", .string(piLauncher)), ("run", .string(piInstaller))]) { context in
+            // Pi's installer keeps each version in install/releases/<version> and names the one in use in current-version.
+            let install = AgentFiles(environment: context.environment).piFolder.appendingPathComponent("install")
+            if let text = try? String(contentsOf: install.appendingPathComponent("current-version"), encoding: .utf8) {
+                let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let package = install.appendingPathComponent("releases/\(version)/node_modules/\(piPackage)")
+                if !version.isEmpty, !version.contains("/"), FileManager.default.fileExists(atPath: package.appendingPathComponent("package.json").path) {
+                    return Found(path: install, version: version)
+                }
+            }
+            // An older Pi that npm installed. Other programs are called `pi` too, so look for the package.
             let folders = [context.environment.brewPrefix.appendingPathComponent("lib/node_modules").path,
                            ToolLocator.find("pi", environment: context.environment).flatMap(nodeModules)].compactMap { $0 }
             for folder in folders {
@@ -51,6 +61,11 @@ struct LLMProgram: Sendable {
     ]
 
     static let piPackage = "@earendil-works/pi-coding-agent"
+    /// Pi's own installer, from docs.pi.dev/latest/quickstart, run the way `config/steps/05-ai.yaml` runs it.
+    /// With `~/.local/bin` first on PATH, it links `pi` there. With no terminal, it asks nothing and edits no shell file.
+    static let piInstaller = #"curl -fsSL https://pi.dev/install.sh | PATH="$HOME/.local/bin:{{brew_prefix}}/bin:/usr/bin:/bin:/usr/sbin:/sbin" sh"#
+    /// What the installer runs `pi` with. The link on PATH can be elsewhere, so `creates:` names this.
+    static let piLauncher = "~/.pi/agent/bin/pi"
 
     /// Homebrew's links lead to `Cellar/<name>/<version>/…`, which answers faster than asking the program.
     private static func homebrew(_ path: String) -> Found {
@@ -195,8 +210,9 @@ struct LLMSetupCommand: BuiltinCommand {
     let summary = "Check this Mac and install what local models need (safe to re-run)"
     let usage = "[--exo] [--yes] [--dry-run]"
     let details: String? = """
-    Lists what is there and asks before it installs anything: mlx-lm, LM Studio, OpenCode, Node.js and Pi. Clusters also \
-    need exo, which --exo adds. It downloads no models. 'shawn llm pull <alias>' does that, and so does the Local models \
+    Lists what is there and asks before it installs anything: mlx-lm, LM Studio, OpenCode, Node.js and Pi. Pi comes from \
+    its own installer, pi.dev/install.sh, and 'pi update' updates it. Clusters also need exo, which --exo adds. It \
+    downloads no models. 'shawn llm pull <alias>' does that, and so does the Local models \
     screen of the installer app.
     """
     let options = [

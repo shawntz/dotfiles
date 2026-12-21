@@ -56,6 +56,6 @@ let package = Package(
         .testTarget(name: "ShawnLLMTests", dependencies: ["ShawnLLM"], swiftSettings: swift5),
         .testTarget(name: "ShawnKitTests", dependencies: ["ShawnKit"], swiftSettings: swift5),
         .testTarget(name: "ShawnUITests", dependencies: ["ShawnUI"], swiftSettings: swift5),
-        .testTarget(name: "ShawnCLIKitTests", dependencies: ["ShawnCLIKit"], swiftSettings: swift5),
+        .testTarget(name: "ShawnCLIKitTests", dependencies: ["ShawnCLIKit", "ActionsPackages"], swiftSettings: swift5),
     ]
 )
