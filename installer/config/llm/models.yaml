@@ -21,7 +21,7 @@ defaults:
   max_output: 16384
 
 models:
-  # For the Mac Studio. Each is 30 to 38 GB on disk and, with a full context, needs about 80% of the GPU's 48 GB.
+  # For the Mac Studio. Each is 20 to 38 GB on disk and, with a full context, needs at most 80% of the GPU's 48 GB.
   qwen3.6-35b-a3b:
     hf: mlx-community/Qwen3.6-35B-A3B-8bit
     tags: [studio]
@@ -29,11 +29,19 @@ models:
   qwen3.8-27b:
     hf: mlx-community/Qwen3.8-27B-8bit
     tags: [studio]
-    notes: dense, so it uses all 27B parameters per token and is the slowest of the three
+    notes: dense, so it uses all 27B parameters per token and is slower than a mixture of experts
   glm-4.7-flash:
     hf: mlx-community/GLM-4.7-Flash-8bit
     tags: [studio]
     notes: a mixture of experts that uses 3B of its 30B parameters per token
+  kat-coder:
+    hf: mlx-community/KAT-Coder-V2.5-Dev-OptiQ-4bit
+    tags: [studio]
+    notes: Kwaipilot's coding model built like qwen3.6-35b-a3b, a preview at 4 bits
+  muse-30b:
+    hf: mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit
+    tags: [studio]
+    notes: dense, reads images too, and takes up to 1,048,576 tokens of context
 
   # Smaller ones.
   gemma-e4b:
@@ -44,8 +52,8 @@ models:
   deepseek-qwen-4b:
     hf: mlx-community/DeepSeek-V4-Pro-Qwen3.5-4B-4bit
     tags: [small]
-  muse-30b:
-    hf: mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit
+
+  # Too large for one Mac.
   kimi-k2.5:
     backend: exo
     hf: mlx-community/Kimi-K2.5

@@ -7,7 +7,8 @@ struct LLMCommand: BuiltinCommand {
     let usage = "<command> [arguments]"
     let details: String? = """
     The models are in llm/models.yaml in the config, and this Mac's own are in ~/.config/shawn/llm.yaml. \
-    From a fresh Mac: shawn llm setup, shawn llm pull <alias>, shawn llm serve <alias>, shawn llm use <alias>. \
+    From a fresh Mac: shawn llm setup, then shawn llm list to see the models and which fit, then shawn llm pull <alias>, \
+    shawn llm serve <alias> and shawn llm use <alias>. \
     'shawn llm <command> --help' explains each command.
     """
 
