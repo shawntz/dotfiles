@@ -27,8 +27,6 @@ items:
     app: balenaEtcher.app
   - cask: claude
     app: Claude.app
-  - cask: grok-build-app
-    app: Grok Build.app
   - cask: daisydisk
     app: DaisyDisk.app
     note: paid; needs your license
@@ -49,6 +47,8 @@ items:
   - cask: grok-bot
     app: Grok Bot.app
     note: xAI's Grok Bot app; the Grok CLI is in the AI step
+  - cask: grok-build-app
+    app: Grok Build.app
   - cask: linear
     app: Linear.app
   - cask: lm-studio

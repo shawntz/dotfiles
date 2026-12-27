@@ -239,8 +239,8 @@ final class ConfigEditorTests: XCTestCase {
         XCTAssertEqual(item["retries"]?.int, 3)
     }
 
-    /// The shipped 04-apps.yaml: casks (alphabetical), then the optional ones (exo), App Store apps, then direct
-    /// downloads.
+    /// The shipped 04-apps.yaml: casks (alphabetical), then the optional ones (exo), then App Store apps.
+    /// A kind the file does not have yet goes after the last item.
     func testNewAppsGoInTheirPlaceInTheShippedAppsFile() throws {
         let apps = try shipped("04-apps.yaml")
 
@@ -272,7 +272,8 @@ final class ConfigEditorTests: XCTestCase {
 
         let (web, webResult) = try insert("webapp", "Carbon", [("url", "https://my.carbonapp.co")], into: apps)
         guard case .inserted(let webLine) = webResult else { return XCTFail("\(webResult)") }
-        XCTAssertEqual(lines(web, from: webLine - 1, count: 4), ["    team_id: ZL4K35VM2L", "  - webapp: Carbon", "    url: \"https://my.carbonapp.co\"", ""],
+        XCTAssertEqual(lines(web, from: webLine - 1, count: 4),
+                       ["    note: paid; needs the Apple Account that bought it", "  - webapp: Carbon", "    url: \"https://my.carbonapp.co\"", ""],
                        "a kind the file does not have yet goes after the last item")
 
         for text in [zed, notion, optional, store, web] {
