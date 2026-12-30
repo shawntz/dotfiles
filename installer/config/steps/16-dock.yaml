@@ -21,7 +21,6 @@ items:
   - dock:
       apps:
         - Google Chrome
-        - Firefox
         - Slack
         - Granola
         # - {app: Aero Dogfood, fallback: Aero}   # whichever Aero build is installed (with both, the one in the Dock stays)

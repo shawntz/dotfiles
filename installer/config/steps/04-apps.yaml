@@ -32,8 +32,6 @@ items:
     note: paid; needs your license
   - cask: docker-desktop
     app: Docker.app
-  - cask: firefox
-    app: Firefox.app
   - cask: framer
     app: Framer.app
   - cask: google-chrome
