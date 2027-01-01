@@ -1,0 +1,1548 @@
+#!/usr/bin/env python3
+"""Linux shawn: the cli.yaml launchers, plus awake.
+
+Reads installer/config/cli.yaml and runs those commands the way the Mac
+`shawn` does: an optional update, then exec or a bash script. `shawn awake`
+uses systemd-inhibit instead of the Mac command in that file.
+
+Install on a new machine:
+
+    curl -fsSL https://raw.githubusercontent.com/shawntz/dotfiles/master/linux/install | bash
+
+From a checkout you already have: linux/install
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve()
+WEEK_SECONDS = 604800
+DEFAULT_UPDATE_TIMEOUT = 45
+
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_USAGE = 64
+EXIT_UNAVAILABLE = 69
+EXIT_CANNOT_EXECUTE = 126
+EXIT_NOT_FOUND = 127
+EXIT_INTERRUPTED = 130
+
+PALETTE = {
+    "lavender": (0xB5, 0x7E, 0xDC),
+    "pink": (0xFF, 0x8A, 0xD8),
+    "star": (0xFF, 0xE6, 0x6D),
+    "mint": (0x7C, 0xF2, 0xB0),
+    "sky": (0x7F, 0xD6, 0xFF),
+    "orange": (0xFF, 0xA6, 0x5C),
+    "red": (0xFF, 0x6B, 0x6B),
+    "dim": (0x8A, 0x82, 0x99),
+}
+
+FALLBACK_QUIPS = [
+    "lumping along",
+    "what the lump",
+    "so lumpy rn",
+    "princess-grade code",
+    "ugh, fine, I'll help",
+]
+
+ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
+TEMPLATE_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
+BLOCK_HEADER_RE = re.compile(r"[>|][0-9]?[+-]?")
+DURATION_RE = re.compile(r"(?:([0-9]{1,7})h)?(?:([0-9]{1,7})m)?(?:([0-9]{1,7})s)?")
+
+
+class YAMLError(Exception):
+    def __init__(self, line: int, message: str):
+        super().__init__(f"line {line}: {message}")
+        self.line = line
+
+
+class ConfigError(Exception):
+    pass
+
+
+class Style:
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+
+    def fg(self, name: str, text: str) -> str:
+        if not self.enabled or text == "":
+            return text
+        red, green, blue = PALETTE[name]
+        return f"\033[38;2;{red};{green};{blue}m{text}\033[39m"
+
+    def bold(self, text: str) -> str:
+        if not self.enabled or text == "":
+            return text
+        return f"\033[1m{text}\033[22m"
+
+    def italic(self, text: str) -> str:
+        if not self.enabled or text == "":
+            return text
+        return f"\033[3m{text}\033[23m"
+
+    def accent(self, text: str) -> str:
+        return self.fg("lavender", text)
+
+    def ok(self, text: str) -> str:
+        return self.fg("mint", text)
+
+    def warn(self, text: str) -> str:
+        return self.fg("star", text)
+
+    def muted(self, text: str) -> str:
+        return self.fg("dim", text)
+
+    def heading(self, text: str) -> str:
+        return self.bold(self.fg("pink", text))
+
+
+def color_enabled(stream, no_color: bool) -> bool:
+    if no_color or os.environ.get("TERM") == "dumb":
+        return False
+    if os.environ.get("NO_COLOR", "") != "":
+        return False
+    return stream.isatty()
+
+
+def visible(text: str) -> str:
+    return ANSI_RE.sub("", text)
+
+
+def char_columns(char: str) -> int:
+    if not char:
+        return 0
+    code = ord(char)
+    if code in (0xFE0F, 0x200D):
+        return 0
+    if (
+        0x1100 <= code <= 0x115F
+        or 0x2E80 <= code <= 0xA4CF
+        or 0xAC00 <= code <= 0xD7A3
+        or 0xF900 <= code <= 0xFAFF
+        or 0xFE30 <= code <= 0xFE4F
+        or 0xFF00 <= code <= 0xFF60
+        or 0xFFE0 <= code <= 0xFFE6
+    ):
+        return 2
+    return 1
+
+
+def text_width(text: str) -> int:
+    return sum(char_columns(char) for char in visible(text))
+
+
+def pad(text: str, width: int) -> str:
+    current = text_width(text)
+    if current >= width:
+        return text
+    return text + " " * (width - current)
+
+
+def truncate(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if text_width(text) <= width:
+        return text
+    out = []
+    used = 0
+    for char in text:
+        columns = char_columns(char)
+        if used + columns > width - 1:
+            break
+        out.append(char)
+        used += columns
+    return "".join(out) + "…"
+
+
+def round_half_away(number: float) -> int:
+    if number >= 0:
+        return int(number + 0.5)
+    return int(number - 0.5)
+
+
+def fnv1a(text: str) -> int:
+    hash_ = 0xCBF29CE484222325
+    for byte in text.encode("utf-8"):
+        hash_ ^= byte
+        hash_ = (hash_ * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return hash_
+
+
+def expand(text: str, variables: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return variables[name] if name in variables else match.group(0)
+
+    return TEMPLATE_RE.sub(replace, text)
+
+
+def json_quote(text: str) -> str:
+    out = ['"']
+    for char in text:
+        code = ord(char)
+        if char == '"':
+            out.append('\\"')
+        elif char == "\\":
+            out.append("\\\\")
+        elif char == "\n":
+            out.append("\\n")
+        elif char == "\r":
+            out.append("\\r")
+        elif char == "\t":
+            out.append("\\t")
+        elif code < 0x20:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(char)
+    out.append('"')
+    return "".join(out)
+
+
+def json_text(value, variables: dict[str, str]) -> str:
+    """Compact JSON, key order preserved, matching the Mac encoder."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return "null"
+        if value == round(value) and abs(value) < 1e15:
+            return str(int(value))
+        return str(value)
+    if isinstance(value, str):
+        return json_quote(expand(value, variables))
+    if isinstance(value, list):
+        return "[" + ",".join(json_text(item, variables) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = [json_quote(str(key)) + ":" + json_text(item, variables) for key, item in value.items()]
+        return "{" + ",".join(parts) + "}"
+    raise TypeError(f"cannot encode {type(value).__name__}")
+
+
+def closest(word: str, options: list[str]) -> str | None:
+    best = None
+    best_distance = None
+    for option in options:
+        distance = _edit_distance(word, option)
+        limit = max(1, len(option) // 4)
+        if distance <= limit and (best_distance is None or distance < best_distance):
+            best = option
+            best_distance = distance
+    return best
+
+
+def _edit_distance(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    previous = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        current = [i]
+        for j, b in enumerate(right, 1):
+            current.append(min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + (a != b)))
+        previous = current
+    return previous[-1]
+
+
+# --- YAML subset -----------------------------------------------------------
+# Enough for installer/config/cli.yaml: maps, lists, block scalars, flow
+# lists, and quoted strings. Not a general YAML parser.
+
+
+class Parser:
+    def __init__(self, text: str):
+        self.lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self.i = 0
+
+    def eof(self) -> bool:
+        return self.i >= len(self.lines)
+
+    def error(self, message: str) -> None:
+        raise YAMLError(self.i + 1 if self.i < len(self.lines) else len(self.lines), message)
+
+    def current(self) -> str:
+        return self.lines[self.i]
+
+    def skip(self) -> None:
+        while not self.eof():
+            line = self.current()
+            if line.strip() == "" or line.lstrip().startswith("#"):
+                self.i += 1
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if "\t" in line[:indent] or line.startswith("\t"):
+                self.error("tabs are not allowed for indentation")
+            break
+
+    def indent_of(self, line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    def parse(self):
+        self.skip()
+        if self.eof():
+            return {}
+        line = self.current()
+        indent = self.indent_of(line)
+        if line.strip().startswith("- ") or line.strip() == "-":
+            return self.parse_seq(indent)
+        return self.parse_map(indent)
+
+    def parse_map(self, indent: int) -> dict:
+        result: dict = {}
+        while not self.eof():
+            self.skip()
+            if self.eof():
+                break
+            line = self.current()
+            current = self.indent_of(line)
+            if current < indent:
+                break
+            stripped = line.strip()
+            if current > indent:
+                self.error(f"unexpected indent in '{stripped}'")
+            if stripped.startswith("- ") or stripped == "-":
+                break
+            if ":" not in stripped:
+                self.error(f"expected key: value, got '{stripped}'")
+            key, inline = split_key(stripped)
+            if not key:
+                self.error("empty key")
+            self.i += 1
+            result[key] = self.parse_value(current, inline)
+        return result
+
+    def parse_seq(self, indent: int) -> list:
+        items = []
+        while not self.eof():
+            self.skip()
+            if self.eof():
+                break
+            line = self.current()
+            current = self.indent_of(line)
+            if current < indent:
+                break
+            stripped = line.strip()
+            if current > indent or not (stripped.startswith("- ") or stripped == "-"):
+                break
+            rest = stripped[1:].lstrip()
+            self.i += 1
+            if rest == "":
+                items.append(self.parse_block(indent))
+            elif starts_mapping_entry(rest):
+                key, inline = split_key(rest)
+                item = {key: self.parse_value(indent + 2, inline)}
+                item.update(self.parse_map(indent + 2))
+                items.append(item)
+            else:
+                items.append(parse_scalar(rest))
+        return items
+
+    def parse_block(self, parent_indent: int):
+        self.skip()
+        if self.eof():
+            return None
+        line = self.current()
+        current = self.indent_of(line)
+        if current <= parent_indent:
+            return None
+        stripped = line.strip()
+        if stripped.startswith("- ") or stripped == "-":
+            return self.parse_seq(current)
+        return self.parse_map(current)
+
+    def parse_value(self, parent_indent: int, inline: str):
+        # `key:  # comment` is an empty value, and the nested block follows.
+        if inline.strip().startswith("#"):
+            inline = ""
+        header = block_header(inline)
+        if header is not None:
+            return self.parse_block_scalar(parent_indent, header)
+        if inline.strip() == "":
+            return self.parse_block(parent_indent)
+        if inline.lstrip().startswith("["):
+            value, rest = parse_flow_seq(inline.strip())
+            rest = rest.strip()
+            if rest and not rest.startswith("#"):
+                self.error(f"trailing text after a list: '{rest}'")
+            return value
+        return parse_scalar(inline)
+
+    def parse_block_scalar(self, parent_indent: int, header: str) -> str:
+        fold = header.startswith(">")
+        mode = "keep" if "+" in header else "strip" if "-" in header else "clip"
+        lines: list[str] = []
+        content_indent = None
+        while not self.eof():
+            raw = self.current()
+            if raw.strip() == "":
+                if content_indent is None:
+                    lines.append("")
+                    self.i += 1
+                    continue
+                lines.append("")
+                self.i += 1
+                continue
+            current = self.indent_of(raw)
+            if content_indent is None:
+                if current <= parent_indent:
+                    break
+                content_indent = current
+            if current < content_indent:
+                break
+            lines.append(raw[content_indent:])
+            self.i += 1
+        text = "\n".join(lines)
+        if lines:
+            text += "\n"
+        if fold:
+            text = fold_scalar(text)
+        return apply_chomp(text, mode)
+
+
+def split_key(text: str) -> tuple[str, str]:
+    index = text.find(":")
+    if index < 0:
+        raise YAMLError(0, f"expected key: value, got '{text}'")
+    return text[:index].rstrip(), text[index + 1 :].strip()
+
+
+def starts_mapping_entry(text: str) -> bool:
+    if not text or text[0] in "\"'[{":
+        return False
+    index = text.find(":")
+    if index <= 0:
+        return False
+    return True
+
+
+def block_header(inline: str) -> str | None:
+    body = inline.strip()
+    if " #" in body:
+        body = body.split(" #", 1)[0].strip()
+    if BLOCK_HEADER_RE.fullmatch(body):
+        return body
+    return None
+
+
+def parse_scalar(text: str):
+    value, rest = scan_scalar(text.strip())
+    rest = rest.strip()
+    if rest and not rest.startswith("#"):
+        raise YAMLError(0, f"trailing text after a value: '{rest}'")
+    return value
+
+
+def scan_scalar(text: str):
+    if text.startswith("'"):
+        return scan_single(text)
+    if text.startswith('"'):
+        return scan_double(text)
+    comment = None
+    for index, char in enumerate(text):
+        if char == "#" and (index == 0 or text[index - 1] == " "):
+            comment = index
+            break
+    body = text if comment is None else text[:comment]
+    return coerce(body.strip()), ""
+
+
+def scan_single(text: str):
+    out = []
+    index = 1
+    while index < len(text):
+        if text[index] == "'":
+            if index + 1 < len(text) and text[index + 1] == "'":
+                out.append("'")
+                index += 2
+                continue
+            return "".join(out), text[index + 1 :]
+        out.append(text[index])
+        index += 1
+    raise YAMLError(0, "unclosed single quote")
+
+
+def scan_double(text: str):
+    out = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            if index + 1 >= len(text):
+                raise YAMLError(0, "dangling escape in a double-quoted string")
+            escaped = text[index + 1]
+            mapping = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}
+            if escaped not in mapping:
+                raise YAMLError(0, f"unknown escape '\\{escaped}'")
+            out.append(mapping[escaped])
+            index += 2
+            continue
+        if char == '"':
+            return "".join(out), text[index + 1 :]
+        out.append(char)
+        index += 1
+    raise YAMLError(0, "unclosed double quote")
+
+
+def parse_flow_seq(text: str):
+    if not text.startswith("["):
+        raise YAMLError(0, "expected a list")
+    items = []
+    index = 1
+    while index < len(text):
+        while index < len(text) and text[index] in " \t":
+            index += 1
+        if index < len(text) and text[index] == "]":
+            return items, text[index + 1 :]
+        if index >= len(text):
+            break
+        if text[index] in "\"'":
+            value, rest = scan_scalar(text[index:])
+            items.append(value)
+            index = len(text) - len(rest)
+        else:
+            end = index
+            while end < len(text) and text[end] not in ",]":
+                end += 1
+            items.append(coerce(text[index:end].strip()))
+            index = end
+        while index < len(text) and text[index] in " \t":
+            index += 1
+        if index < len(text) and text[index] == ",":
+            index += 1
+            continue
+        if index < len(text) and text[index] == "]":
+            return items, text[index + 1 :]
+        raise YAMLError(0, "expected ',' or ']' in a list")
+    raise YAMLError(0, "unclosed list")
+
+
+def coerce(text: str):
+    if text in ("", "~", "null", "Null", "NULL"):
+        return None
+    if text in ("true", "True", "TRUE"):
+        return True
+    if text in ("false", "False", "FALSE"):
+        return False
+    if re.fullmatch(r"-?[0-9]+", text):
+        return int(text)
+    if re.fullmatch(r"-?[0-9]+\.[0-9]+", text):
+        return float(text)
+    return text
+
+
+def fold_scalar(text: str) -> str:
+    paragraphs = []
+    current: list[str] = []
+    for line in text.split("\n"):
+        if line.strip() == "":
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+            paragraphs.append("")
+        else:
+            current.append(line.strip())
+    if current:
+        paragraphs.append(" ".join(current))
+    return "\n".join(paragraphs)
+
+
+def apply_chomp(text: str, mode: str) -> str:
+    if mode == "keep":
+        return text
+    stripped = text.rstrip("\n")
+    if mode == "strip":
+        return stripped
+    if stripped == "" and text == "":
+        return ""
+    return stripped + "\n"
+
+
+def parse_yaml(text: str):
+    return Parser(text).parse()
+
+
+# --- config ----------------------------------------------------------------
+
+
+class Command:
+    def __init__(
+        self,
+        name: str,
+        section: str,
+        summary: str,
+        usage: str | None,
+        help_text: str | None,
+        update: str | None,
+        update_timeout: float,
+        env: dict[str, str],
+        action: tuple,
+        source: str,
+    ):
+        self.name = name
+        self.section = section
+        self.summary = summary
+        self.usage = usage
+        self.help_text = help_text
+        self.update = update
+        self.update_timeout = update_timeout
+        self.env = env
+        self.action = action
+        self.source = source
+
+
+def command_from(name: str, raw, source: str) -> Command:
+    if not isinstance(raw, dict):
+        raise YAMLError(0, f"command '{name}' must be a mapping")
+    section = raw.get("section") or "Commands"
+    summary = raw.get("summary") or ""
+    if not isinstance(section, str) or not isinstance(summary, str) or summary == "":
+        raise YAMLError(0, f"command '{name}' needs a summary")
+    usage = raw.get("usage")
+    help_text = raw.get("help")
+    update = raw.get("update")
+    timeout = raw.get("update_timeout", DEFAULT_UPDATE_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise YAMLError(0, f"command '{name}' has a bad update_timeout")
+    env_raw = raw.get("env") or {}
+    if not isinstance(env_raw, dict):
+        raise YAMLError(0, f"command '{name}' env must be a mapping")
+    env = {}
+    for key, value in env_raw.items():
+        if not isinstance(value, str):
+            raise YAMLError(0, f"command '{name}' env.{key} must be a string")
+        env[str(key)] = value
+    has_exec = "exec" in raw
+    has_run = "run" in raw
+    if has_exec and has_run:
+        raise YAMLError(0, f"command '{name}' has both exec and run")
+    if has_exec:
+        action = ("exec", exec_parts(name, raw["exec"]))
+    elif has_run:
+        script = raw["run"]
+        if not isinstance(script, str) or script.strip() == "":
+            raise YAMLError(0, f"command '{name}' has an empty run script")
+        action = ("run", script)
+    else:
+        raise YAMLError(0, f"command '{name}' needs exec or run")
+    if usage is not None and not isinstance(usage, str):
+        raise YAMLError(0, f"command '{name}' usage must be a string")
+    if help_text is not None and not isinstance(help_text, str):
+        raise YAMLError(0, f"command '{name}' help must be a string")
+    if update is not None and not isinstance(update, str):
+        raise YAMLError(0, f"command '{name}' update must be a string")
+    return Command(name, section, summary, usage, help_text, update, float(timeout), env, action, source)
+
+
+def exec_parts(name: str, raw) -> list[tuple]:
+    elements = [raw] if isinstance(raw, str) else raw
+    if not isinstance(elements, list) or not elements:
+        raise YAMLError(0, f"command '{name}' exec must be a program or a list")
+    parts = []
+    for index, element in enumerate(elements):
+        if isinstance(element, str):
+            if element == "":
+                raise YAMLError(0, f"command '{name}' has an empty exec element")
+            parts.append(("text", element))
+        elif isinstance(element, dict) and list(element) == ["json"]:
+            if index == 0:
+                raise YAMLError(0, f"command '{name}' exec must start with the program")
+            parts.append(("json", element["json"]))
+        else:
+            raise YAMLError(0, f"command '{name}' exec element {index + 1} must be a string or json:")
+    if parts[0][0] != "text":
+        raise YAMLError(0, f"command '{name}' exec must start with the program")
+    return parts
+
+
+def linux_awake() -> Command:
+    return Command(
+        name="awake",
+        section="System",
+        summary="Keep this computer awake for a while",
+        usage="<duration>",
+        help_text=(
+            "Durations: 45m, 2h, 1h30m, 90s, or a plain number of minutes. Ctrl-C ends it early.\n"
+            "systemd-inhibit blocks idle, sleep, and lid-close suspend until the time is up.\n"
+        ),
+        update=None,
+        update_timeout=DEFAULT_UPDATE_TIMEOUT,
+        env={},
+        action=("awake",),
+        source="linux/shawn",
+    )
+
+
+def load_commands(config_dir: Path) -> tuple[dict[str, Command], list[str]]:
+    path = config_dir / "cli.yaml"
+    try:
+        document = parse_yaml(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise YAMLError(0, str(error)) from error
+    if not isinstance(document, dict):
+        raise YAMLError(0, "cli.yaml must be a mapping")
+    raw_commands = document.get("commands") or {}
+    if not isinstance(raw_commands, dict):
+        raise YAMLError(0, "'commands' must be a mapping")
+    source = "installer/config/cli.yaml"
+    commands: dict[str, Command] = {}
+    for name, raw in raw_commands.items():
+        commands[name] = command_from(str(name), raw, source)
+    # The Mac awake runs caffeinate. Replacing the key keeps its place in the list.
+    commands["awake"] = linux_awake()
+    quips_raw = document.get("statusline") or {}
+    quips = []
+    if isinstance(quips_raw, dict):
+        raw_quips = quips_raw.get("quips") or []
+        if isinstance(raw_quips, list):
+            quips = [item for item in raw_quips if isinstance(item, str) and item.strip()]
+    return commands, quips
+
+
+def load_vars(config_dir: Path) -> dict[str, str]:
+    """Top-level vars: from installer.yaml. The rest of that file is Mac-only."""
+    path = config_dir / "installer.yaml"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    variables: dict[str, str] = {}
+    in_vars = False
+    for line in lines:
+        if not in_vars:
+            if re.fullmatch(r"vars:\s*(#.*)?", line):
+                in_vars = True
+            continue
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" ") and not line.startswith("\t"):
+            break
+        match = re.match(r"\s+([A-Za-z0-9_]+):\s*(.*?)\s*(?:#.*)?$", line)
+        if not match:
+            continue
+        value = parse_scalar(match.group(2))
+        if isinstance(value, str):
+            variables[match.group(1)] = value
+    return variables
+
+
+def template_vars(config_dir: Path) -> dict[str, str]:
+    home = str(Path.home())
+    variables = {
+        "shawn_bin": str(SCRIPT_PATH),
+        "home": home,
+        "user": os.environ.get("USER") or Path(home).name,
+        "hostname": socket.gethostname().split(".")[0],
+    }
+    variables.update(load_vars(config_dir))
+    return variables
+
+
+def config_candidates(explicit: str | None) -> list[Path]:
+    if explicit:
+        return [Path(os.path.expanduser(explicit))]
+    home = Path.home()
+    repo = SCRIPT_PATH.parent.parent
+    paths = [
+        repo / "installer" / "config",
+        home / "Developer" / "dotfiles" / "installer" / "config",
+        home / ".shawn" / "config",
+    ]
+    seen = set()
+    unique = []
+    for path in paths:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
+
+
+def find_config(explicit: str | None) -> Path:
+    tried = []
+    for directory in config_candidates(explicit):
+        tried.append(str(directory))
+        if (directory / "cli.yaml").is_file():
+            return directory
+    lines = ["shawn: could not find cli.yaml. Looked in:"]
+    lines.extend(f"  {path}" for path in tried)
+    raise ConfigError("\n".join(lines))
+
+
+def read_version(config_dir: Path) -> str | None:
+    path = config_dir.parent / "Sources" / "ShawnCore" / "ShawnCore.swift"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r'version = "([^"]+)"', text)
+    return match.group(1) if match else None
+
+
+# --- status line -----------------------------------------------------------
+
+
+def as_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def non_empty(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def parse_status_input(data: str) -> dict:
+    result = {
+        "model": None,
+        "current": None,
+        "project": None,
+        "session_id": None,
+        "prompt_id": None,
+        "used": None,
+        "cost": None,
+    }
+    try:
+        obj = json.loads(data) if data.strip() else None
+    except json.JSONDecodeError:
+        obj = None
+    if not isinstance(obj, dict):
+        return result
+    model = obj.get("model")
+    if isinstance(model, dict):
+        result["model"] = non_empty(model.get("display_name")) or non_empty(model.get("id"))
+    else:
+        result["model"] = non_empty(model)
+    workspace = obj.get("workspace") if isinstance(obj.get("workspace"), dict) else {}
+    result["current"] = non_empty(workspace.get("current_dir")) or non_empty(obj.get("cwd"))
+    result["project"] = non_empty(workspace.get("project_dir"))
+    result["session_id"] = non_empty(obj.get("session_id"))
+    result["prompt_id"] = non_empty(obj.get("prompt_id"))
+    window = obj.get("context_window") if isinstance(obj.get("context_window"), dict) else {}
+    used = as_number(window.get("used_percentage"))
+    if used is None:
+        size = as_number(window.get("context_window_size"))
+        usage = window.get("current_usage")
+        if size and size > 0 and isinstance(usage, dict):
+            tokens = 0.0
+            found = False
+            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+                number = as_number(usage.get(key))
+                if number is not None:
+                    tokens += number
+                    found = True
+            if found and tokens > 0:
+                used = tokens / size * 100
+    if used is not None:
+        result["used"] = min(100.0, max(0.0, used))
+    cost = obj.get("cost") if isinstance(obj.get("cost"), dict) else {}
+    result["cost"] = as_number(cost.get("total_cost_usd"))
+    return result
+
+
+def repository_root(directory: Path) -> Path | None:
+    current = directory
+    for _ in range(40):
+        if (current / ".git").exists():
+            return current
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+    return None
+
+
+def parse_porcelain(text: str) -> tuple[str, bool] | None:
+    branch = None
+    oid = None
+    dirty = False
+    for line in text.split("\n"):
+        if line.startswith("# branch.head "):
+            branch = line[len("# branch.head ") :]
+        elif line.startswith("# branch.oid "):
+            oid = line[len("# branch.oid ") :]
+        elif line and not line.startswith("#"):
+            dirty = True
+    if branch is None:
+        return None
+    if branch == "(detached)":
+        branch = oid[:7] if oid else "detached"
+    return branch, dirty
+
+
+def branch_from_head(root: Path) -> str | None:
+    git_dir = root / ".git"
+    try:
+        if git_dir.is_file():
+            pointer = git_dir.read_text(encoding="utf-8")
+            if pointer.startswith("gitdir:"):
+                path = pointer[len("gitdir:") :].strip()
+                git_dir = Path(path) if path.startswith("/") else (root / path)
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if head.startswith("ref: refs/heads/"):
+        return head[len("ref: refs/heads/") :]
+    return head[:7] if head else None
+
+
+def git_status(root: Path, directory: Path) -> tuple[str, bool | None] | None:
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LC_ALL"] = "C"
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch"],
+            cwd=str(directory),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        proc = None
+    if proc is not None and proc.returncode == 0:
+        parsed = parse_porcelain(proc.stdout)
+        if parsed is not None:
+            return parsed
+    name = branch_from_head(root)
+    if name is None:
+        return None
+    return name, None
+
+
+def abbreviate(path: str, home: str) -> str:
+    path = os.path.normpath(path)
+    home = os.path.normpath(home)
+    if path == home:
+        return "~"
+    prefix = home.rstrip("/") + "/"
+    if path.startswith(prefix):
+        return "~/" + path[len(prefix) :]
+    return path
+
+
+def directory_label(directory: str, root: str | None, home: str) -> str:
+    path = os.path.normpath(directory)
+    if root:
+        root_path = os.path.normpath(root)
+        name = os.path.basename(root_path)
+        if path == root_path:
+            return name
+        prefix = root_path.rstrip("/") + "/"
+        if path.startswith(prefix):
+            return name + "/" + path[len(prefix) :]
+    return abbreviate(path, home)
+
+
+def format_cost(cost: float) -> str:
+    if cost >= 100:
+        return f"${cost:.0f}"
+    return f"${cost:.2f}"
+
+
+def meter(style: Style, percent: float, compact: bool) -> str:
+    if percent < 50:
+        color = "mint"
+    elif percent < 75:
+        color = "star"
+    elif percent < 90:
+        color = "orange"
+    else:
+        color = "red"
+    number = style.fg(color, f"{round_half_away(percent)}%")
+    if compact:
+        return style.muted("ctx ") + number
+    filled = min(10, max(0, round_half_away(percent / 100 * 10)))
+    bar = style.fg(color, "▰" * filled) + style.muted("▱" * (10 - filled))
+    return bar + " " + number
+
+
+def pick_quip(quips: list[str], prompt_id: str | None, session_id: str | None) -> str | None:
+    pool = quips or FALLBACK_QUIPS
+    if not pool:
+        return None
+    key = prompt_id or session_id or ""
+    return pool[fnv1a(key) % len(pool)]
+
+
+def render_status(info: dict, directory: str, root: str | None, git: tuple | None, columns: int, quips: list[str], style: Style, home: str) -> str:
+    label = directory_label(directory, root, home)
+    segments = []
+    model = truncate(info["model"], 24) if info["model"] else None
+    segments.append(("model", style.accent("✦") + ("" if model is None else " " + style.bold(style.fg("pink", model)))))
+    segments.append(("directory", style.fg("sky", label)))
+    if info["used"] is not None:
+        segments.append(("meter", meter(style, info["used"], False)))
+    if git is not None:
+        branch, dirty = git
+        marker = style.fg("star", "*") if dirty is True else ""
+        segments.append(("git", style.fg("lavender", branch) + marker))
+    if info["cost"] is not None and info["cost"] >= 0:
+        segments.append(("cost", style.fg("mint", format_cost(info["cost"]))))
+    quip = pick_quip(quips, info["prompt_id"], info["session_id"])
+    if quip:
+        segments.append(("quip", style.italic(style.muted(quip))))
+
+    separator = style.muted(" · ")
+    limit = max(16, columns - 4)
+
+    def width(parts) -> int:
+        return text_width(separator.join(part[1] for part in parts))
+
+    def drop(kind: str) -> None:
+        segments[:] = [part for part in segments if part[0] != kind]
+
+    reductions = ("quip", "cost", "compact", "git", "shorten", "meter", "directory")
+    for reduction in reductions:
+        if width(segments) <= limit:
+            break
+        if reduction == "compact":
+            if info["used"] is None:
+                continue
+            for index, (kind, _text) in enumerate(segments):
+                if kind == "meter":
+                    segments[index] = ("meter", meter(style, info["used"], True))
+        elif reduction == "shorten":
+            index = next((i for i, part in enumerate(segments) if part[0] == "directory"), None)
+            if index is None:
+                continue
+            others = [part for part in segments if part[0] != "directory"]
+            room = limit - width(others) - text_width(separator)
+            if room >= 8:
+                shortened = "…" + label[-(room - 1) :]
+                segments[index] = ("directory", style.fg("sky", shortened))
+        else:
+            drop(reduction)
+    return separator.join(part[1] for part in segments)
+
+
+def run_statusline(args: list[str], quips: list[str], no_color: bool) -> int:
+    if "-h" in args or "--help" in args:
+        print("usage: shawn statusline")
+        print()
+        print("  Claude Code's status line. Reads its JSON on stdin and prints one line.")
+        print("  shawn claude wires this up. It always exits 0.")
+        return EXIT_OK
+    if sys.stdin.isatty():
+        raw = ""
+    else:
+        raw = sys.stdin.read()
+    info = parse_status_input(raw)
+    directory = info["current"] or info["project"] or os.getcwd()
+    root_path = repository_root(Path(directory))
+    git = git_status(root_path, Path(directory)) if root_path is not None else None
+    columns = 120
+    raw_columns = os.environ.get("COLUMNS")
+    if raw_columns and raw_columns.isdigit() and int(raw_columns) > 0:
+        columns = int(raw_columns)
+    # Claude Code paints ANSI from a pipe, so color stays on unless turned off.
+    forced_off = no_color or os.environ.get("NO_COLOR", "") != "" or os.environ.get("TERM") == "dumb"
+    line = render_status(
+        info,
+        directory,
+        str(root_path) if root_path else None,
+        git,
+        columns,
+        quips,
+        Style(enabled=not forced_off),
+        str(Path.home()),
+    )
+    sys.stdout.write(line + "\n")
+    return EXIT_OK
+
+
+# --- awake -----------------------------------------------------------------
+
+
+def parse_duration(spec: str) -> int | None:
+    """Same rules as the Mac awake script. A bare number is minutes."""
+    if re.fullmatch(r"[0-9]{1,7}", spec):
+        return int(spec) * 60
+    match = DURATION_RE.fullmatch(spec)
+    if match is None or not any(match.groups()):
+        return None
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2) or 0)
+    seconds = int(match.group(3) or 0)
+    return hours * 3600 + minutes * 60 + seconds
+
+
+AWAKE_USAGE = "usage: shawn awake <duration>   e.g. 45m, 2h, 1h30m, 90s, or minutes (up to a week)"
+
+
+def awake_seconds(args: list[str]) -> int | None:
+    if len(args) != 1:
+        return None
+    seconds = parse_duration(args[0])
+    if seconds is None or seconds <= 0 or seconds > WEEK_SECONDS:
+        return None
+    return seconds
+
+
+def run_awake(args: list[str]) -> int:
+    seconds = awake_seconds(args)
+    if seconds is None:
+        print(AWAKE_USAGE, file=sys.stderr)
+        return EXIT_USAGE
+    inhibit = shutil.which("systemd-inhibit")
+    if inhibit is None:
+        print("shawn awake: systemd-inhibit is not installed. It comes with systemd.", file=sys.stderr)
+        return EXIT_UNAVAILABLE
+    until = time.strftime("%a %H:%M", time.localtime(time.time() + seconds))
+    print(f"Keeping this computer awake until {until}. Ctrl-C to stop early.")
+    os.execv(
+        inhibit,
+        [
+            "systemd-inhibit",
+            "--what=idle:sleep:handle-lid-switch",
+            "--who=shawn",
+            "--why=shawn awake",
+            "--mode=block",
+            "sleep",
+            str(seconds),
+        ],
+    )
+    return EXIT_CANNOT_EXECUTE
+
+
+# --- launch ----------------------------------------------------------------
+
+
+def child_env(config_dir: Path, command: Command, variables: dict[str, str], explicit: str | None) -> dict[str, str]:
+    env = dict(os.environ)
+    parts = [part for part in env.get("PATH", "").split(":") if part]
+    extra = [
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / ".grok" / "bin"),
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+    ]
+    for directory in extra:
+        if directory not in parts:
+            parts.append(directory)
+    env["PATH"] = ":".join(parts)
+    env["SHAWN_BIN"] = str(SCRIPT_PATH)
+    env["SHAWN_COMMAND"] = command.name
+    env["SHAWN_USER_PATH"] = os.environ.get("PATH", "")
+    env["SHAWN_CONFIG"] = str(config_dir)
+    if explicit:
+        env["SHAWN_CONFIG_EXPLICIT"] = str(Path(os.path.expanduser(explicit)).resolve())
+    else:
+        env.pop("SHAWN_CONFIG_EXPLICIT", None)
+    for key, value in command.env.items():
+        env[key] = expand(value, variables)
+    return env
+
+
+def find_program(name: str, env: dict[str, str]) -> str | None:
+    if "/" in name:
+        return name if os.access(name, os.X_OK) else None
+    exclude = str(SCRIPT_PATH)
+    for directory in env.get("PATH", "").split(":"):
+        if not directory:
+            continue
+        candidate = os.path.join(directory, name)
+        try:
+            if os.path.realpath(candidate) == exclude:
+                continue
+        except OSError:
+            continue
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def exec_argv(parts: list[tuple], user_args: list[str], variables: dict[str, str]) -> list[str]:
+    argv = []
+    for kind, value in parts:
+        if kind == "text":
+            argv.append(expand(value, variables))
+        else:
+            argv.append(json_text(value, variables))
+    return argv + list(user_args)
+
+
+def bash_path() -> str:
+    if os.path.isfile("/bin/bash") and os.access("/bin/bash", os.X_OK):
+        return "/bin/bash"
+    found = shutil.which("bash")
+    if found:
+        return found
+    return "/bin/bash"
+
+
+def last_meaningful(text: str) -> str | None:
+    lines = []
+    for line in re.split(r"[\r\n]", visible(text)):
+        line = line.strip()
+        if not line or not any(char.isalpha() for char in line):
+            continue
+        if line.endswith("...") or line.endswith("…"):
+            continue
+        lines.append(line)
+    return lines[-1] if lines else None
+
+
+def update_summary(name: str, timeout: float, returncode: int | None, output: str, timed_out: bool, launch_error: str | None, columns: int, style: Style) -> str:
+    fallback = "; launching the version you have"
+    if timed_out:
+        return style.warn("!") + f" {name}: the update took longer than {int(timeout)}s, skipped it" + fallback
+    if launch_error:
+        return style.warn("!") + f" {name}: could not run the update ({launch_error})" + fallback
+    if returncode not in (0, None):
+        tail = last_meaningful(output) or ""
+        detail = f": {truncate(tail, 60)}" if tail else ""
+        return style.warn("!") + f" {name}: update failed (exit {returncode}{detail})" + fallback
+    said = last_meaningful(output) or "up to date"
+    return style.ok("✓") + f" {name}: " + truncate(said, max(20, columns - len(name) - 6))
+
+
+def run_update(script: str, command: Command, env: dict[str, str], style: Style) -> bool:
+    """False when Ctrl-C stopped the update. A failed or slow update still returns True."""
+    label = f"checking {command.name} for updates"
+    animate = sys.stderr.isatty()
+    stop = threading.Event()
+
+    def spin() -> None:
+        frames = ["✦", "✧", "⋆", "✧"]
+        frame = 0
+        while not stop.wait(0.12):
+            glyph = style.accent(frames[frame % len(frames)])
+            sys.stderr.write("\r\033[2K" + glyph + " " + style.muted(label + "…"))
+            sys.stderr.flush()
+            frame += 1
+
+    thread = None
+    if animate:
+        thread = threading.Thread(target=spin, daemon=True)
+        thread.start()
+
+    state = {"stop": False}
+
+    def on_int(_signum, _frame):
+        state["stop"] = True
+
+    previous = signal.signal(signal.SIGINT, on_int)
+    proc = None
+    timed_out = False
+    launch_error = None
+    output = ""
+    try:
+        proc = subprocess.Popen(
+            [bash_path(), "-c", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            start_new_session=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        deadline = time.monotonic() + command.update_timeout
+        while proc.poll() is None:
+            if state["stop"]:
+                _kill_group(proc.pid)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_group(proc.pid)
+                break
+            time.sleep(0.05)
+        try:
+            stdout, stderr = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc.pid, signal.SIGKILL)
+            stdout, stderr = proc.communicate()
+        output = (stdout or "") + (stderr or "")
+    except OSError as error:
+        launch_error = str(error)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        stop.set()
+        if thread is not None:
+            thread.join(0.3)
+
+    clear = "\r\033[2K" if animate else ""
+    if state["stop"]:
+        hint = style.muted(f" (shawn {command.name} --no-update skips the update)")
+        sys.stderr.write(clear + style.warn("■") + f" {command.name}: update stopped, nothing launched" + hint + "\n")
+        return False
+    columns = 80
+    raw_columns = os.environ.get("COLUMNS")
+    if raw_columns and raw_columns.isdigit() and int(raw_columns) > 0:
+        columns = int(raw_columns)
+    elif sys.stderr.isatty():
+        try:
+            columns = os.get_terminal_size(sys.stderr.fileno()).columns
+        except OSError:
+            columns = 80
+    code = None if proc is None else proc.returncode
+    line = update_summary(command.name, command.update_timeout, code, output, timed_out, launch_error, columns, style)
+    sys.stderr.write(clear + line + "\n")
+    return True
+
+
+def _kill_group(pid: int, sig: int = signal.SIGTERM) -> None:
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
+def replace(path: str, argv: list[str], env: dict[str, str]) -> int:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        os.execve(path, argv, env)
+    except OSError as error:
+        print(f"shawn: could not start {path}: {error}", file=sys.stderr)
+        return EXIT_CANNOT_EXECUTE
+    return EXIT_CANNOT_EXECUTE
+
+
+def print_command_help(command: Command, variables: dict[str, str], style: Style) -> None:
+    if command.action[0] == "exec":
+        program = command.action[1][0][1]
+        synopsis = command.usage or f"[{program} arguments…]"
+    else:
+        synopsis = command.usage or ""
+    print(style.bold(f"usage: shawn {command.name}" + (f" {synopsis}" if synopsis else "")))
+    print()
+    print(f"  {command.summary}")
+    if command.help_text:
+        print()
+        for line in command.help_text.strip("\n").split("\n"):
+            print(f"  {line}")
+    if command.action[0] == "exec":
+        print()
+        if command.update:
+            skip = style.muted(f"(skip with shawn {command.name} --no-update or SHAWN_NO_UPDATE=1)")
+            print(f"  {style.muted('updates first:')} {command.update}  {skip}")
+        import shlex
+
+        argv = exec_argv(command.action[1], [], variables)
+        print(f"  {style.muted('launches:')} {shlex.join(argv)} {style.muted('[your arguments]')}")
+    print()
+    print(style.muted(f"  defined in {command.source}"))
+
+
+def print_help(commands: dict[str, Command], style: Style) -> None:
+    print(style.bold("shawn") + " " + style.muted("linux"))
+    print()
+    groups: list[tuple[str, list[Command]]] = []
+    index_of = {}
+    for command in commands.values():
+        if command.section not in index_of:
+            index_of[command.section] = len(groups)
+            groups.append((command.section, []))
+        groups[index_of[command.section]][1].append(command)
+    shell = [
+        Command("help", "Shell", "This screen, or details for one command", "[command]", None, None, 45, {}, ("run", ""), "linux/shawn"),
+        Command("statusline", "Shell", "Claude Code's status line (reads its JSON on stdin)", "", None, None, 45, {}, ("run", ""), "linux/shawn"),
+        Command("version", "Shell", "Print the version", "", None, None, 45, {}, ("run", ""), "linux/shawn"),
+    ]
+    groups.append(("Shell", shell))
+    name_width = max(text_width(command.name) for _section, entries in groups for command in entries) + 3
+    columns = 80
+    raw_columns = os.environ.get("COLUMNS")
+    if raw_columns and raw_columns.isdigit() and int(raw_columns) > 0:
+        columns = int(raw_columns)
+    summary_width = max(20, columns - name_width - 4)
+    for section, entries in groups:
+        print(style.heading(section))
+        for command in entries:
+            print("  " + style.accent(pad(command.name, name_width)) + truncate(command.summary, summary_width))
+        print()
+    print(style.muted("shawn help <command> for details · --no-color for plain output"))
+    print(style.muted("shawn <command> --no-update skips that command's update check"))
+
+
+def run_command(command: Command, args: list[str], config_dir: Path, variables: dict[str, str], explicit: str | None, skip_update: bool, no_color: bool) -> int:
+    if command.action[0] in ("run", "awake") and args and args[0] in ("-h", "--help"):
+        print_command_help(command, variables, Style(color_enabled(sys.stdout, no_color)))
+        return EXIT_OK
+    while args and args[0] == "--no-update":
+        args = args[1:]
+        skip_update = True
+    env = child_env(config_dir, command, variables, explicit)
+    style = Style(color_enabled(sys.stderr, no_color))
+    if command.action[0] == "awake":
+        return run_awake(args)
+    if command.update and not skip_update:
+        if not run_update(expand(command.update, variables), command, env, style):
+            return EXIT_INTERRUPTED
+    if command.action[0] == "exec":
+        argv = exec_argv(command.action[1], args, variables)
+        program = argv[0] if argv else command.name
+        path = find_program(program, env)
+        if path is None:
+            print(f"shawn {command.name}: {program} is not installed (not found on PATH).", file=sys.stderr)
+            print("Install it, then try again.", file=sys.stderr)
+            return EXIT_NOT_FOUND
+        return replace(path, argv, env)
+    script = command.action[1]
+    return replace(bash_path(), ["bash", "-c", script, f"shawn {command.name}", *args], env)
+
+
+def version_line(config_dir: Path) -> str:
+    version = read_version(config_dir)
+    if version:
+        return f"shawn {version}"
+    return "shawn (linux)"
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    no_update = os.environ.get("SHAWN_NO_UPDATE") == "1"
+    no_color = False
+    explicit = None
+    print_version = False
+    print_help_flag = False
+    index = 0
+    while index < len(argv):
+        argument = argv[index]
+        if not argument.startswith("-") or argument == "-":
+            break
+        if argument == "--no-update":
+            no_update = True
+        elif argument == "--no-color":
+            no_color = True
+        elif argument in ("--version", "-v"):
+            print_version = True
+        elif argument in ("--help", "-h"):
+            print_help_flag = True
+        elif argument == "--config":
+            if index + 1 >= len(argv):
+                print("shawn: --config needs a directory", file=sys.stderr)
+                return EXIT_USAGE
+            index += 1
+            explicit = argv[index]
+        elif argument.startswith("--config="):
+            explicit = argument[len("--config=") :]
+        else:
+            name = argument.lstrip("-")
+            suggestion = closest(name, ["no-update", "no-color", "config", "version", "help"])
+            suffix = f". Did you mean --{suggestion}?" if suggestion else ""
+            print(f"shawn: unknown option {argument}{suffix}", file=sys.stderr)
+            return EXIT_USAGE
+        index += 1
+    command_name = argv[index] if index < len(argv) else None
+    command_args = argv[index + 1 :] if command_name else []
+    if print_version and command_name is None:
+        try:
+            config_dir = find_config(explicit)
+        except ConfigError:
+            config_dir = None
+        if config_dir is None:
+            print("shawn (linux)")
+        else:
+            print(version_line(config_dir))
+        return EXIT_OK
+
+    try:
+        config_dir = find_config(explicit)
+        commands, quips = load_commands(config_dir)
+    except ConfigError as error:
+        print(error, file=sys.stderr)
+        return EXIT_FAILURE
+    except YAMLError as error:
+        print(f"shawn: {error}", file=sys.stderr)
+        return EXIT_FAILURE
+
+    if print_version:
+        print(version_line(config_dir))
+        return EXIT_OK
+
+    variables = template_vars(config_dir)
+    style = Style(color_enabled(sys.stdout, no_color))
+    if print_help_flag:
+        target = command_name
+        if target is None or target in ("help", "-h", "--help"):
+            print_help(commands, style)
+            return EXIT_OK
+        command_name = "help"
+        command_args = [target]
+
+    if command_name is None or command_name == "help":
+        if command_args and command_args[0] not in ("-h", "--help"):
+            target = command_args[0]
+            if target == "statusline":
+                return run_statusline(["--help"], quips, no_color)
+            if target == "version":
+                print("usage: shawn version")
+                print()
+                print("  Print the version.")
+                return EXIT_OK
+            found = commands.get(target)
+            if found is None:
+                return unknown(target, commands)
+            print_command_help(found, variables, style)
+            return EXIT_OK
+        print_help(commands, style)
+        return EXIT_OK
+
+    if command_name == "version":
+        print(version_line(config_dir))
+        return EXIT_OK
+    if command_name == "statusline":
+        return run_statusline(command_args, quips, no_color)
+
+    command = commands.get(command_name)
+    if command is None:
+        return unknown(command_name, commands)
+    return run_command(command, command_args, config_dir, variables, explicit, no_update, no_color)
+
+
+def unknown(name: str, commands: dict[str, Command]) -> int:
+    options = [command for command in commands if not command.startswith("_")]
+    options.extend(["help", "statusline", "version"])
+    suggestion = closest(name, options)
+    suffix = f". Did you mean '{suggestion}'?" if suggestion else ""
+    print(f"shawn: unknown command '{name}'{suffix}", file=sys.stderr)
+    print("Run 'shawn help' to see every command.", file=sys.stderr)
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(EXIT_INTERRUPTED)
+    except BrokenPipeError:
+        sys.exit(EXIT_OK)
